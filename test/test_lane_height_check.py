@@ -629,7 +629,10 @@ def test_the_launch_wires_only_the_motion_velocity_planner():
     assert 'exec="lane_height_check"' in text
 
 
-def test_obstacle_stop_copy_differs_from_upstream_only_in_the_pointcloud_check():
+def test_obstacle_stop_copy_differs_from_upstream_only_in_the_pointcloud_check_and_min_on():
+    """The copy: check_inside.pointcloud true (I2), and stop_planning.min_on_duration 0.1 s, not
+    0.3 (scensim issue 180, remedy b2: the decision 0.2 s sooner stops short of a 15 cm rock at
+    4.17 m/s)."""
     import yaml
     up = Path("/opt/autoware/1.5.0/share/autoware_launch/config/planning/scenario_planning/"
               "lane_driving/motion_planning/motion_velocity_planner/obstacle_stop.param.yaml")
@@ -638,10 +641,33 @@ def test_obstacle_stop_copy_differs_from_upstream_only_in_the_pointcloud_check()
     ours = yaml.safe_load((PROFILE / "config/planning/motion_velocity_planner/"
                            "obstacle_stop.lane_height_check.param.yaml").read_text())
     theirs = yaml.safe_load(up.read_text())
-    f = ours["/**"]["ros__parameters"]["obstacle_stop"]["obstacle_filtering"]
+    o = ours["/**"]["ros__parameters"]["obstacle_stop"]
+    f = o["obstacle_filtering"]
     assert f["check_inside"]["pointcloud"] is True
     f["check_inside"]["pointcloud"] = False
+    assert o["stop_planning"]["min_on_duration"] == 0.1
+    assert theirs["/**"]["ros__parameters"]["obstacle_stop"]["stop_planning"]["min_on_duration"] == 0.3
+    o["stop_planning"]["min_on_duration"] = 0.3
     assert ours == theirs
+
+
+def test_the_launch_gives_obstacle_stop_the_copy_only_with_lane_height_check():
+    """With lane_height_check:=true the motion velocity planner's obstacle_stop reads the copy
+    (min_on_duration 0.1, remedy b2); without it, obstacle_stop_param_path (upstream's)."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(PROFILE / "launch" / "autoware.launch.xml").getroot()
+    lets = [e for e in root.iter("let") if e.get("name") == "obstacle_stop_param_path"]
+    assert len(lets) == 1 and lets[0].get("if") == "$(var lane_height_check)"
+    assert lets[0].get("value").endswith(
+        "/config/planning/motion_velocity_planner/obstacle_stop.lane_height_check.param.yaml")
+    arg = [e for e in root.iter("arg") if e.get("name") == "obstacle_stop_param_path"]
+    assert arg and "obstacle_stop.param.yaml" in arg[0].get("default")
+    handed = [a for inc in root.iter("include") for a in inc.iter("arg")
+              if a.get("name") == "obstacle_stop_param_path"]
+    assert [a.get("value") for a in handed] == ["$(var obstacle_stop_param_path)"]
+    text = (PROFILE / "launch" / "components" / "tier4_planning_component.launch.xml").read_text()
+    assert ('<arg name="motion_velocity_planner_obstacle_stop_module_param_path" '
+            'value="$(var obstacle_stop_param_path)"/>') in text
 
 
 def test_the_argument_check_refuses_what_lane_height_check_cannot_do():
