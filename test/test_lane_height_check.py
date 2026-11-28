@@ -876,3 +876,58 @@ def test_r7_a_rock_the_path_swerves_around_still_counts(tmp_path):
     assert len(c.obstacle_points(rock, POSE0, trajectory=shifted(2.5))) > 0
     far = box(18.0, -0.5, 0.3, 0.15)             # 6.5 m off a 6 m shift
     assert len(c.obstacle_points(far, POSE0, trajectory=shifted(6.0))) == 0
+
+
+# --- the detection's minimum points (scensim issue 180, remedy e1) ---------------------------
+
+def test_step_takes_the_minimum_points_of_a_detection():
+    """step's min_points reaches detections: two returns on a low rock are a detection at 2 and
+    not at 3 (MIN_POINTS, the default)."""
+    class Fixed:
+        last_reach = "base_link"
+
+        def obstacle_points(self, cloud, pose, trajectory=None, trajectory_age=0.0):
+            return np.array([[10.0, 0.0, 0.2], [10.1, 0.05, 0.2]])
+    assert L.MIN_POINTS == 3
+    pose = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    s = L.Settings(0.098, 3.717, 0.977, 1.044)
+    _, dets3, _ = L.step(Fixed(), L.Persistence(), L.MaskHold(s), np.zeros((0, 3)), pose)
+    _, dets2, _ = L.step(Fixed(), L.Persistence(), L.MaskHold(s), np.zeros((0, 3)), pose,
+                         min_points=2)
+    assert dets3 == [] and len(dets2) == 1
+
+
+def test_min_points_of_takes_an_integer_of_at_least_one():
+    assert L.min_points_of(None) == L.MIN_POINTS
+    assert L.min_points_of(2) == 2 and L.min_points_of("2") == 2
+    for bad in (0, -1, "two", 2.5):
+        with pytest.raises(SystemExit):
+            L.min_points_of(bad)
+
+
+def test_the_launch_passes_min_points_2_to_the_node():
+    """remedy e1: the profile runs the check with min_points 2, an argument
+    (lane_height_check_min_points, default 2) the node reads as its parameter min_points."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(PROFILE / "launch" / "autoware.launch.xml").getroot()
+    arg = [e for e in root.iter("arg") if e.get("name") == "lane_height_check_min_points"]
+    assert len(arg) == 1 and arg[0].get("default") == "2"
+    node = [e for e in root.iter("node") if e.get("exec") == "lane_height_check"]
+    assert len(node) == 1
+    params = {p.get("name"): p.get("value") for p in node[0].iter("param") if p.get("name")}
+    assert params["min_points"] == "$(var lane_height_check_min_points)"
+    src = (PROFILE / "scripts" / "lane_height_check").read_text()
+    assert 'min_points_of(get("min_points")' in src and "min_points=self.min_points" in src
+
+
+def test_the_argument_check_refuses_a_bad_min_points():
+    loader = importlib.machinery.SourceFileLoader(
+        "check_launch_args", str(PROFILE / "scripts" / "check_launch_args"))
+    spec = importlib.util.spec_from_loader("check_launch_args", loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    assert m.problems(["lane_height_check:=true", "lane_height_check_min_points:=2"]) == []
+    p = m.problems(["lane_height_check:=true", "lane_height_check_min_points:=0"])
+    assert len(p) == 1 and "lane_height_check_min_points" in p[0]
+    p = m.problems(["lane_height_check:=true", "lane_height_check_min_points:=two"])
+    assert len(p) == 1 and "lane_height_check_min_points" in p[0]
