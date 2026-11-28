@@ -957,3 +957,124 @@ def test_the_argument_check_refuses_a_bad_min_points():
     assert len(p) == 1 and "lane_height_check_min_points" in p[0]
     p = m.problems(["lane_height_check:=true", "lane_height_check_min_points:=two"])
     assert len(p) == 1 and "lane_height_check_min_points" in p[0]
+
+
+# --- the pose at the cloud's stamp (scensim issue 208) ---------------------------------------
+#
+# The EKF's newest kinematic_state is stamped about 0.15 s after the cloud it is paired with,
+# so a cloud mapped by it lands v x 0.15 s ahead (0.63 m at 4.17 m/s): the lane mask and the
+# height reference are looked up there. The node keeps the recent poses and maps a cloud by
+# the pose at the cloud's own stamp.
+
+def test_the_pose_buffer_interpolates_between_its_poses():
+    b = L.PoseBuffer()
+    b.add(10.0, pose(0.0, 0.0, 0.0, yaw=0.0))
+    b.add(10.2, pose(2.0, 1.0, 0.4, yaw=0.4))
+    p, age = b.at(10.05)
+    assert age == pytest.approx(0.0)
+    assert p[:3] == pytest.approx((0.5, 0.25, 0.1))
+    assert p[3:] == pytest.approx(quat(yaw=0.1))
+
+
+def test_the_pose_buffer_takes_the_shorter_way_round():
+    """q and -q are one rotation: the interpolation must not swing the long way."""
+    b = L.PoseBuffer()
+    q0, q1 = quat(yaw=3.0), quat(yaw=-3.0)
+    b.add(0.0, (0.0, 0.0, 0.0) + q0)
+    b.add(1.0, (0.0, 0.0, 0.0) + tuple(-c for c in q1))
+    p, _ = b.at(0.5)
+    yaw = math.atan2(2 * (p[6] * p[5] + p[3] * p[4]), 1 - 2 * (p[4] ** 2 + p[5] ** 2))
+    assert abs(abs(yaw) - math.pi) < 1e-6
+
+
+def test_the_pose_buffer_never_extrapolates_past_its_newest_pose():
+    b = L.PoseBuffer()
+    b.add(10.0, pose(0.0))
+    b.add(10.1, pose(1.0))
+    p, age = b.at(10.3)
+    assert p[:3] == pytest.approx((1.0, 0.0, 0.0))
+    assert age == pytest.approx(0.2)        # the cloud is 0.2 s newer than the pose used
+
+
+def test_the_pose_buffer_takes_its_oldest_pose_for_an_older_stamp():
+    b = L.PoseBuffer()
+    b.add(10.0, pose(0.0))
+    b.add(10.1, pose(1.0))
+    p, age = b.at(9.9)
+    assert p[:3] == pytest.approx((0.0, 0.0, 0.0))
+    assert age == pytest.approx(-0.1)       # the cloud is 0.1 s older than the pose used
+
+
+def test_the_pose_buffer_keeps_its_span_and_sorts_late_poses():
+    b = L.PoseBuffer(span=1.0)
+    for k in range(30):
+        b.add(10.0 + 0.1 * k, pose(float(k)))
+    b.add(12.85, pose(28.5))                # arrives after 12.9's
+    assert b.oldest() >= 12.9 - 1.0 - 1e-9
+    p, age = b.at(12.85)
+    assert p[0] == pytest.approx(28.5) and age == pytest.approx(0.0)
+    p, _ = b.at(12.875)
+    assert p[0] == pytest.approx(28.75)
+
+
+def test_an_empty_pose_buffer_has_no_pose():
+    assert L.PoseBuffer().at(1.0) is None
+
+
+def test_the_node_maps_a_cloud_by_the_pose_at_its_stamp(tmp_path):
+    """Two poses 0.15 s apart, the newer 20 m off the road, and a cloud stamped at the older:
+    mapped by the newer the rock lies off the lanelets and is never published; mapped by the
+    pose at its stamp it is on the road, published, and the status's pose_age is 0."""
+    rclpy = pytest.importorskip("rclpy")
+    import json
+    from builtin_interfaces.msg import Time
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import PointCloud2
+    from std_msgs.msg import String
+    straight_map(tmp_path)
+    vi = tmp_path / "vehicle_info.param.yaml"
+    vi.write_text("/**:\n  ros__parameters:\n" + "".join(
+        f"    {k}: {v}\n" for k, v in VEHICLE.items()))
+    body = tmp_path / "body.param.yaml"
+    body.write_text("/**:\n  ros__parameters:\n    ground_clearance: 0.138\n")
+    rclpy.init(args=["--ros-args", "-p", f"map_path:={tmp_path}",
+                     "--params-file", str(vi), "--params-file", str(body)])
+    try:
+        node = L.Node()
+        peer = rclpy.create_node("lane_height_check_test_stamp")
+        got, status = [], []
+        peer.create_subscription(PointCloud2, "/lane_height_check/output/pointcloud",
+                                 got.append, 10)
+        peer.create_subscription(String, "/lane_height_check/debug/status",
+                                 lambda m: status.append(json.loads(m.data)), 10)
+        pub_c = peer.create_publisher(PointCloud2, "/lane_height_check/input/pointcloud", 10)
+        pub_o = peer.create_publisher(Odometry, "/lane_height_check/input/kinematic_state", 10)
+        cloud = np.r_[road(2, 30, -3, 3), box(15.0, 1.0, 0.3, 0.15)].astype(np.float32)
+        ex = rclpy.executors.SingleThreadedExecutor()
+        ex.add_node(node)
+        ex.add_node(peer)
+
+        def stamp(t):
+            return Time(sec=int(t), nanosec=int(round((t - int(t)) * 1e9)))
+
+        for k in range(30):
+            t = 1000.0 + 0.1 * k
+            for dt, y in ((0.0, 0.0), (0.15, 20.0)):
+                o = Odometry()
+                o.header.stamp, o.header.frame_id = stamp(t + dt), "map"
+                o.pose.pose.position.y = y
+                o.pose.pose.orientation.w = 1.0
+                pub_o.publish(o)
+                for _ in range(3):
+                    ex.spin_once(timeout_sec=0.01)
+            pub_c.publish(L.to_cloud(cloud, stamp(t), "base_link"))
+            for _ in range(5):
+                ex.spin_once(timeout_sec=0.02)
+        sizes = [m.width * m.height for m in got]
+        assert sizes and max(sizes) > 0, sizes
+        out = L.from_cloud(got[-1])
+        assert np.all(np.abs(out[:, 0] - 15.0) < 0.3)
+        ages = [s["pose_age"] for s in status if s.get("pose")]
+        assert ages and all(abs(a) < 1e-6 for a in ages), ages[:5]
+    finally:
+        rclpy.shutdown()
