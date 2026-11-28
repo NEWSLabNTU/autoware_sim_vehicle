@@ -63,6 +63,9 @@ def pair_problems(given):
         if release != "1.5.0":
             out.append(f"lane_height_check:=true runs on Autoware 1.5.0 only; leave it out on "
                        f"autoware_release:={release}")
+        n = given.get("lane_height_check_min_points")
+        if n is not None and not (n.isdigit() and int(n) >= 1):
+            out.append(f"lane_height_check_min_points:={n} is not an integer of at least 1")
         if "obstacle_stop_param_path" in given:
             out.append("lane_height_check:=true uses the profile's obstacle_stop parameters "
                        "(its pointcloud check on), so obstacle_stop_param_path:= would not be "

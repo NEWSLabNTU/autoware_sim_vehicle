@@ -240,6 +240,7 @@
        value is a copy of the picked file (scripts/pointcloud_map_filter_param), named in the log -->
   <arg name="compare_map_z_ratio" default="0.6" description="compare-map filter's downsize_ratio_z_axis, (0, 1]; its z band is 0.5 m x this"/>
   <arg name="lane_height_check" default="false" description="stop for low obstacles on the lane that the ground filter passes (scensim issue 180); Autoware 1.5.0"/>
+  <arg name="lane_height_check_min_points" default="2" description="the lane check's returns per detection, at least (scensim issue 180, remedy e1: 2 sees a 15 cm rock at about 10 m, 3 at about 7)"/>
   <let name="lane_height_check_topic" value="/perception/obstacle_segmentation/lane_height_check/pointcloud"/>
   <let name="obstacle_stop_param_path" value="$(find-pkg-share autoware_sim_profile)/config/planning/motion_velocity_planner/obstacle_stop.lane_height_check.param.yaml" if="$(var lane_height_check)"/>
   <!-- The behavior velocity planner's intersection module: upstream's by default, whose
@@ -585,6 +586,7 @@
     <param from="$(find-pkg-share $(var vehicle_model)_description)/config/vehicle_info.param.yaml"/>
     <param from="$(find-pkg-share $(var vehicle_model)_description)/config/body.param.yaml"/>
     <param name="use_sim_time" value="$(var use_sim_time)"/>
+    <param name="min_points" value="$(var lane_height_check_min_points)"/>
     <remap from="~/input/pointcloud" to="/sensing/lidar/concatenated/pointcloud"/>
     <remap from="~/input/kinematic_state" to="/localization/kinematic_state"/>
     <!-- the motion velocity planner's own input: the reach along the route (scensim issue 180) -->
