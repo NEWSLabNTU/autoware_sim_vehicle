@@ -8,7 +8,8 @@ was never an object, and the car struck it. This node checks the lane only, agai
 
 - a raw lidar point (`~/input/pointcloud`, base_link) placed in the map by the EKF's pose
   (`~/input/kinematic_state`: its position and whole orientation, since base_link tilts with
-  the car; scensim issue 201) is an obstacle point when it lies on a road lanelet (the map's
+  the car; scensim issue 201) at the cloud's own stamp (`PoseBuffer`, scensim issue 208: the
+  newest pose is about 0.15 s newer than the cloud) is an obstacle point when it lies on a road lanelet (the map's
   lanelet2_map.osm), in reach along the route (below), else 1 to 30 m ahead of base_link and
   at most REACH m to its side
   (`lateral_reach`, default 6.0: the next lane either side, for cut-ins and oncoming cars),
@@ -45,8 +46,10 @@ obstacle cloud. The node reads sensors and the map only, never a simulator's tru
         --params-file <car>_description/config/body.param.yaml
 
 `~/debug/status` (std_msgs/String, JSON) reports each frame: points in, on the lane, obstacle
-points, detections, published points and the processing time in ms; before the EKF's first pose,
-`"pose": false` and the points in (it can check nothing yet).
+points, detections, published points and the processing time in ms, and `pose_age`: the cloud's
+stamp less the stamp of the pose it was mapped by, s (0 when the pose is interpolated; the
+buffer never extrapolates). Before the EKF's first pose, `"pose": false` and the points in (it
+can check nothing yet).
 """
 
 import glob
@@ -74,6 +77,7 @@ BAND = 3.0          # m: a point's height in the map from the car's (scensim iss
 EGO_MARGIN = 0.2    # m around the ego's box
 TRAJ_MAX_AGE = 1.0  # s: an older trajectory gives base_link's reach (scensim issue 180)
 TRAJ_MAX_OFF = 2.0  # m: base_link farther than this from the trajectory gives base_link's reach
+POSE_SPAN = 1.0     # s of the EKF's poses kept, to map a cloud by the pose at its stamp (issue 208)
 HOLD_REACH = 1.5    # m past the front bumper: the mask's margin and the bonnet's shadow (issue 182
                     # measured the lidar's blind zone to 4.9 m from base_link, 1.2 m past the bumper)
 REF_CELL = 0.2      # m: the map's reference grid
@@ -329,6 +333,61 @@ def to_map(pts, pose):
     rolled car's points need the whole rotation, not the yaw alone (scensim issue 201)."""
     p = np.asarray(pts, float).reshape(-1, 3)
     return p @ rotation(*pose[3:7]).T + np.asarray(pose[:3], float)
+
+
+class PoseBuffer:
+    """The EKF's recent poses by stamp (scensim issue 208): `at(t)` gives the pose at a cloud's
+    stamp, interpolated (position linearly, orientation by slerp), and its age, the stamp less
+    the stamp of the pose used: 0 inside the buffer, the newest pose and a positive age past it
+    (never extrapolated), the oldest and a negative age before it. Poses older than the newest
+    less `span` s are dropped; a late pose is sorted in."""
+
+    def __init__(self, span=POSE_SPAN):
+        self.span = span
+        self.t, self.poses = [], []
+
+    def add(self, t, pose):
+        k = len(self.t)
+        while k and self.t[k - 1] > t:
+            k -= 1
+        self.t.insert(k, float(t))
+        self.poses.insert(k, tuple(float(c) for c in pose))
+        cut = 0
+        while cut < len(self.t) - 1 and self.t[cut] < self.t[-1] - self.span:
+            cut += 1
+        del self.t[:cut], self.poses[:cut]
+
+    def oldest(self):
+        return self.t[0] if self.t else None
+
+    def at(self, t):
+        if not self.t:
+            return None
+        if t >= self.t[-1]:
+            return self.poses[-1], t - self.t[-1]
+        if t <= self.t[0]:
+            return self.poses[0], t - self.t[0]
+        k = next(i for i in range(1, len(self.t)) if self.t[i] >= t)
+        t0, t1 = self.t[k - 1], self.t[k]
+        a = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
+        p0, p1 = self.poses[k - 1], self.poses[k]
+        pos = tuple(p0[i] + a * (p1[i] - p0[i]) for i in range(3))
+        return pos + slerp(p0[3:7], p1[3:7], a), 0.0
+
+
+def slerp(q0, q1, a):
+    """The unit quaternion a of the way from q0 to q1 (x, y, z, w), the shorter way round."""
+    q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
+    q0, q1 = q0 / (np.linalg.norm(q0) or 1.0), q1 / (np.linalg.norm(q1) or 1.0)
+    d = float(q0 @ q1)
+    if d < 0.0:
+        q1, d = -q1, -d
+    if d > 0.9995:
+        q = q0 + a * (q1 - q0)
+    else:
+        th = math.acos(d)
+        q = (math.sin((1 - a) * th) * q0 + math.sin(a * th) * q1) / math.sin(th)
+    return tuple(float(c) for c in q / np.linalg.norm(q))
 
 
 def to_base_link(pts, pose):
@@ -599,7 +658,7 @@ def _make_node():
             self.check = LaneHeightCheck(str(get("map_path")), settings)
             self.persist = Persistence()
             self.hold = MaskHold(settings)
-            self.pose = None
+            self.poses = PoseBuffer()
             self.trajectory, self.trajectory_t = None, None   # map x, y, z; its stamp, s
             self.get_logger().info(
                 f"h {settings.h:.3f} m (clearance {float(get('ground_clearance')):.3f} m less "
@@ -616,7 +675,8 @@ def _make_node():
 
         def on_pose(self, m):
             q, p = m.pose.pose.orientation, m.pose.pose.position
-            self.pose = (p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+            self.poses.add(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9,
+                           (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
 
         def on_trajectory(self, m):
             pts = [(q.pose.position.x, q.pose.position.y, q.pose.position.z) for q in m.points]
@@ -624,23 +684,26 @@ def _make_node():
             self.trajectory_t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
 
         def on_cloud(self, m):
-            if self.pose is None:   # nothing to check against yet; say so (issue 180's P8)
+            stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+            found = self.poses.at(stamp)
+            if found is None:   # nothing to check against yet; say so (issue 180's P8)
                 self.status.publish(String(data=json.dumps(
                     {"pose": False, "points": int(m.width * m.height)})))
                 return
+            pose, pose_age = found
             t0 = time.monotonic()
             cloud = from_cloud(m)
-            age = (None if self.trajectory_t is None else
-                   m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 - self.trajectory_t)
-            pts, dets, pub = step(self.check, self.persist, self.hold, cloud, self.pose,
+            age = None if self.trajectory_t is None else stamp - self.trajectory_t
+            pts, dets, pub = step(self.check, self.persist, self.hold, cloud, pose,
                                   self.trajectory, age, min_points=self.min_points)
-            local = to_base_link(pub, self.pose)
+            local = to_base_link(pub, pose)
             self.out.publish(to_cloud(local, m.header.stamp, m.header.frame_id))
             self.status.publish(String(data=json.dumps({
                 "pose": True, "points": int(len(cloud)), "obstacle_points": int(len(pts)),
                 "detections": len(dets), "published_points": int(len(pub)),
                 "held": len(self.hold.held), "reach": self.check.last_reach,
                 "trajectory_age": None if age is None else round(age, 3),
+                "pose_age": round(pose_age, 3),
                 "ms": round(1000 * (time.monotonic() - t0), 2)})))
 
     return LaneHeightCheckNode
