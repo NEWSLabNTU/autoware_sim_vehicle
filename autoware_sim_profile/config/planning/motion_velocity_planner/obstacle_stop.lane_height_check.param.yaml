@@ -1,7 +1,10 @@
-# autoware_launch 1.5.0's obstacle_stop.param.yaml with one change for lane_height_check (scensim
-# issue 180, I2): check_inside.pointcloud true, so obstacle_stop stops for the points of the
+# autoware_launch 1.5.0's obstacle_stop.param.yaml with two changes for lane_height_check (scensim
+# issue 180): check_inside.pointcloud true (I2), so obstacle_stop stops for the points of the
 # motion velocity planner's pointcloud input, which with lane_height_check:=true is the check's
-# output alone. test/test_lane_height_check.py holds it to upstream otherwise.
+# output alone; and stop_planning.min_on_duration 0.1 s, not 0.3 (remedy b2: the decision 0.2 s
+# sooner, so the car stops about 0.6 m short of a 15 cm rock at 4.17 m/s; it applies to every
+# obstacle obstacle_stop considers, objects too). test/test_lane_height_check.py holds it to
+# upstream otherwise.
 /**:
   ros__parameters:
     obstacle_stop:
@@ -19,7 +22,7 @@
         stop_margin_opposing_traffic: 10.0 # Ideal stop-margin from moving opposing obstacle when ego comes to a stop
         effective_deceleration_opposing_traffic: 4.0 # Setting a higher value brings the final stop-margin closer to the ideal value above
 
-        min_on_duration: 0.3  # [s] minimum duration needed before a decision can be triggered
+        min_on_duration: 0.1  # [s] minimum duration needed before a decision can be triggered (upstream 0.3; scensim issue 180, b2)
         min_off_duration: 1.0  # [s] minimum duration needed before a decision can be canceled
         update_distance_th: 0.5 # [m] minimum distance threshold to update stop point
 
