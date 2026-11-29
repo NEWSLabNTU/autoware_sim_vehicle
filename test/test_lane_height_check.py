@@ -501,13 +501,17 @@ def test_h4_the_cars_own_body_is_never_published(tmp_path):
         assert len(L.step(c, persist, hold, body, p)[2]) == 0
 
 
-def test_h5_a_held_rock_behind_the_front_bumper_is_dropped(tmp_path):
+def test_h5_a_held_rock_is_kept_under_the_overhang_and_dropped_once_driven_over(tmp_path):
+    """Behind the bumper but ahead of the front axle (gaps -0.5 and -1.0: the held points'
+    centre 0.07 m ahead of the axle at -1.0) it is still held; at -2 and -3 the front wheels
+    have passed it. Until scensim issue 180's live lap it was dropped behind the bumper."""
     c = checker(straight_map(tmp_path))
     rock = rock_at(40.0, 1.0)
     gaps = list(np.arange(10.0, 0.0, -0.25)) + [0.06] * 10 + [-0.5, -1.0, -2.0, -3.0]
     out = drive(c, approach(40.0, gaps), rock)
     assert near(out[-15], 40.0, 1.0)                        # held at 0.06 m
-    assert all(len(o) == 0 for o in out[-3:])               # driven over: gone
+    assert near(out[-4], 40.0, 1.0) and near(out[-3], 40.0, 1.0)   # under the overhang
+    assert all(len(o) == 0 for o in out[-2:])               # driven over: gone
 
 
 def test_h6_a_rock_beside_the_cars_path_is_not_held(tmp_path):
