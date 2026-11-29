@@ -6,6 +6,8 @@ use synthetic maps and clouds, no ROS, except the node test at the end."""
 import importlib.machinery
 import importlib.util
 import math
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -1078,3 +1080,197 @@ def test_the_node_maps_a_cloud_by_the_pose_at_its_stamp(tmp_path):
         assert ages and all(abs(a) < 1e-6 for a in ages), ages[:5]
     finally:
         rclpy.shutdown()
+
+
+# --- the check's own latency (scensim issue 180, the live lap at 80000e03) -------------------
+#
+# Live, the route reach measured each of a frame's 74k points against every route segment: 70 ms
+# a frame (p50) against a 50 ms input, so each cloud was about 0.3 s old when taken, 40 % were
+# dropped, and the pose callbacks starved behind them (pose_age 0.1 s). The kept points must
+# not change; only the cost.
+
+def frame_like_live(seed=0, n=74000):
+    """A frame shaped like the live one: about 74k points out to 40 m around a car at x 20 on
+    straight_map's road, with a 15 cm rock 12 m ahead in the left wheel track, in base_link."""
+    rng = np.random.default_rng(seed)
+    r = 40.0 * np.sqrt(rng.random(n))
+    a = rng.random(n) * 2 * np.pi
+    pts = np.c_[r * np.cos(a), r * np.sin(a), rng.normal(0.0, 0.02, n)]
+    tall = rng.random(n) < 0.2                        # walls, poles, trees: up to 6 m
+    pts[tall, 2] = rng.random(tall.sum()) * 6.0
+    return np.r_[pts, box(12.0, 0.8, 0.3, 0.15)]
+
+
+def the_old_order(c, cloud, car, trajectory, age):
+    """obstacle_points as it stood at asv 3cf27b3 on the route branch: every point mapped and
+    measured for reach, then the lane and height tests."""
+    s, p = c.s, np.asarray(cloud, float)
+    ego = ((p[:, 0] > -s.rear - L.EGO_MARGIN) & (p[:, 0] < s.front + L.EGO_MARGIN)
+           & (np.abs(p[:, 1]) < s.half_width + L.EGO_MARGIN))
+    route = L.usable_route(trajectory, age, car)
+    assert route is not None
+    m = L.to_map(p[~ego], car)
+    m = m[route.in_reach(m, s.reach, s.band)]
+    m = m[c.lanes.contains(m[:, :2])]
+    return m[m[:, 2] - c.ref.at(m[:, :2]) > s.h]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_l1_the_route_reach_keeps_exactly_the_points_it_kept(tmp_path, seed):
+    c = checker(straight_map(tmp_path))
+    car = pose(20.0, 1.0)
+    path = arc_path([(-5.0, 1.0, 0.0), (35.0, 1.0, 0.0), (60.0, 4.0, 0.0), (100.0, 4.0, 0.0)],
+                    0.5)
+    cloud = frame_like_live(seed)
+    want = the_old_order(c, cloud, car, path, 0.1)
+    got = c.obstacle_points(cloud, car, trajectory=path, trajectory_age=0.1)
+    assert c.last_reach == "route"
+    assert len(want) > 0
+    assert np.array_equal(got, want)
+
+
+def test_l2_on_a_hairpin_the_route_reach_keeps_exactly_the_points_it_kept(tmp_path):
+    d, path = hairpin_map(tmp_path)
+    c = checker(d)
+    car = pose(x=2.0)
+    rocks = [box(*on_hairpin(arc), 0.3, 0.15) - [2.0, 0.0, 0.0] for arc in (8.0, 18.0, 26.0)]
+    cloud = np.concatenate([frame_like_live(3, 30000)] + rocks)
+    want = the_old_order(c, cloud, car, path, 0.1)
+    got = c.obstacle_points(cloud, car, trajectory=path, trajectory_age=0.1)
+    assert len(want) > 0
+    assert np.array_equal(got, want)
+
+
+@pytest.mark.skipif(os.environ.get("SCENSIM_SLOW_CI") == "1",
+                    reason="SCENSIM_SLOW_CI=1: a timing guard is not run on a slow host")
+def test_l3_a_live_sized_frame_on_the_route_takes_under_20_ms(tmp_path):
+    c = checker(straight_map(tmp_path))
+    car = pose(20.0, 1.0)
+    path = arc_path([(-5.0, 1.0, 0.0), (100.0, 1.0, 0.0)], 0.5)
+    cloud = frame_like_live()
+    times = []
+    for _ in range(7):
+        t0 = time.perf_counter()
+        c.obstacle_points(cloud, car, trajectory=path, trajectory_age=0.1)
+        times.append(time.perf_counter() - t0)
+    assert c.last_reach == "route"
+    assert np.median(times) < 0.020, f"{np.median(times) * 1e3:.1f} ms"
+
+
+# --- the node keeps up: the newest cloud, and poses beside it ---------------------------------
+
+def node_params(tmp_path):
+    straight_map(tmp_path)
+    vi = tmp_path / "vehicle_info.param.yaml"
+    vi.write_text("/**:\n  ros__parameters:\n" + "".join(
+        f"    {k}: {v}\n" for k, v in VEHICLE.items()))
+    body = tmp_path / "body.param.yaml"
+    body.write_text("/**:\n  ros__parameters:\n    ground_clearance: 0.138\n")
+    return ["--ros-args", "-p", f"map_path:={tmp_path}",
+            "--params-file", str(vi), "--params-file", str(body)]
+
+
+def test_n1_the_node_takes_only_the_newest_cloud_and_reads_poses_in_their_own_group(tmp_path):
+    rclpy = pytest.importorskip("rclpy")
+    rclpy.init(args=node_params(tmp_path))
+    try:
+        node = L.Node()
+        subs = {s.topic_name.rsplit("/", 1)[-1]: s for s in node.subscriptions}
+        cloud, kin, traj = subs["pointcloud"], subs["kinematic_state"], subs["trajectory"]
+        assert cloud.qos_profile.depth == 1
+        assert kin.callback_group is not cloud.callback_group
+        assert traj.callback_group is not cloud.callback_group
+        assert isinstance(L.executor(), rclpy.executors.MultiThreadedExecutor)
+    finally:
+        rclpy.shutdown()
+
+
+def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
+                                                                            monkeypatch):
+    """Clouds and poses at 20 Hz, each frame slowed to 70 ms as live: the node takes the newest
+    cloud, so its output is at most about two frames old, and the poses keep flowing, so the
+    pose it maps a cloud by is never older than the cloud (pose_age 0)."""
+    rclpy = pytest.importorskip("rclpy")
+    import json
+    import threading
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import PointCloud2
+    from std_msgs.msg import String
+    real_step = L.step
+
+    def slow_step(*a, **k):
+        time.sleep(0.070)
+        return real_step(*a, **k)
+
+    monkeypatch.setattr(L, "step", slow_step)
+    rclpy.init(args=node_params(tmp_path))
+    try:
+        node = L.Node()
+        peer = rclpy.create_node("lane_height_check_test_keepup")
+        lag, status = [], []
+        clock = peer.get_clock()
+        peer.create_subscription(
+            PointCloud2, "/lane_height_check/output/pointcloud",
+            lambda m: lag.append((clock.now() - rclpy.time.Time.from_msg(m.header.stamp))
+                                 .nanoseconds * 1e-9), 10)
+        peer.create_subscription(String, "/lane_height_check/debug/status",
+                                 lambda m: status.append(json.loads(m.data)), 10)
+        pub_c = peer.create_publisher(PointCloud2, "/lane_height_check/input/pointcloud", 10)
+        pub_o = peer.create_publisher(Odometry, "/lane_height_check/input/kinematic_state", 10)
+        ex, pex = L.executor(), rclpy.executors.SingleThreadedExecutor()
+        ex.add_node(node)
+        pex.add_node(peer)
+        threads = [threading.Thread(target=e.spin, daemon=True) for e in (ex, pex)]
+        for t in threads:
+            t.start()
+        cloud = np.r_[road(2, 30, -3, 3), box(15.0, 1.0, 0.3, 0.15)].astype(np.float32)
+        t_end = time.monotonic() + 3.0
+        while time.monotonic() < t_end:
+            stamp = clock.now().to_msg()
+            o = Odometry()
+            o.header.stamp, o.header.frame_id = stamp, "map"
+            o.pose.pose.orientation.w = 1.0
+            pub_o.publish(o)
+            pub_c.publish(L.to_cloud(cloud, stamp, "base_link"))
+            time.sleep(0.05)
+        time.sleep(0.3)
+        ex.shutdown()
+        pex.shutdown()
+        ages = [s["pose_age"] for s in status if s.get("pose")]
+        assert len(lag) >= 10 and len(ages) >= 10, (len(lag), len(ages))
+        assert np.median(lag) < 0.15, f"output {np.median(lag):.3f} s old"
+        assert np.median(ages) <= 0.0 + 1e-6, f"pose_age {np.median(ages):.3f} s"
+    finally:
+        rclpy.shutdown()
+
+
+# --- the hold survives an overshoot (scensim issue 180, R180_E1B2_A2 and B1) -----------------
+#
+# Live, two runs stopped with the rock under the front overhang, its centre about 0.6 m behind
+# the bumper and 0.15 m ahead of the front axle. The hold dropped it behind the bumper, the
+# planner's stop ended, and the car drove on into it. It is now held until it falls behind the
+# front axle (the front wheels have passed it); the cost is a car that stays stopped there.
+
+AXLE = 3.005                     # VEHICLE's front axle from base_link (the wheelbase)
+
+
+def test_h8_a_rock_under_the_front_overhang_stays_held_while_the_car_stands(tmp_path):
+    c = checker(straight_map(tmp_path))
+    rock = rock_at(40.0, 1.0)
+    over = -0.45                   # the bumper 0.6 m past the rock's centre, as on A2 and B1
+    gaps = list(np.arange(10.0, 0.0, -0.25)) + list(np.arange(0.0, over, -0.15)) + [over] * 40
+    out = drive(c, approach(40.0, gaps), rock)
+    stand = out[-40:]
+    assert all(near(o, 40.0, 1.0) for o in stand), [len(o) for o in stand][:10]
+    centre = L.to_base_link(stand[-1], approach(40.0, [over])[0])[:, 0].mean()
+    assert AXLE < centre < FRONT
+
+
+def test_h9_a_held_rock_is_dropped_once_behind_the_front_axle(tmp_path):
+    c = checker(straight_map(tmp_path))
+    rock = rock_at(40.0, 1.0)
+    past_axle = -(FRONT - AXLE) - 0.3          # its centre 0.15 m behind the axle
+    gaps = list(np.arange(10.0, 0.0, -0.25)) + [-0.45] * 5 + [past_axle] * 5
+    out = drive(c, approach(40.0, gaps), rock)
+    assert near(out[-6], 40.0, 1.0)
+    assert all(len(o) == 0 for o in out[-4:])
