@@ -654,6 +654,14 @@ def test_obstacle_stop_copy_differs_from_upstream_only_in_the_pointcloud_check_a
     assert o["stop_planning"]["min_on_duration"] == 0.1
     assert theirs["/**"]["ros__parameters"]["obstacle_stop"]["stop_planning"]["min_on_duration"] == 0.3
     o["stop_planning"]["min_on_duration"] = 0.3
+    # a3 (scensim issue 180): a point-cloud stop candidate counts from its 2nd associated cloud,
+    # not its 6th; the velocity it waits for is unused (use_estimated_velocity false)
+    v = o["pointcloud_segmentation"]["velocity_estimation"]
+    assert v["use_estimated_velocity"] is False
+    assert v["required_velocity_count"] == 1
+    assert theirs["/**"]["ros__parameters"]["obstacle_stop"]["pointcloud_segmentation"][
+        "velocity_estimation"]["required_velocity_count"] == 5
+    v["required_velocity_count"] = 5
     assert ours == theirs
 
 
