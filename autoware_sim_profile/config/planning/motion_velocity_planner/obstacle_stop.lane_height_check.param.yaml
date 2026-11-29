@@ -7,7 +7,10 @@
 # point before the PathLengthBuffer that applies min_on_duration (autoware_core 1.5.0,
 # obstacle_stop_module.cpp). The live lap at scensim 80000e03 took the same 6 planner cycles to
 # its first factor as R180_NH1 at 0.3 s (scensim issue 180). Whether to keep 0.1 or return to
-# 0.3 is the user's. test/test_lane_height_check.py holds the copy to upstream otherwise.
+# 0.3 is the user's. And pointcloud_segmentation.velocity_estimation.required_velocity_count 1, not
+# 5 (a3): a point-cloud stop candidate becomes a stop obstacle on its 2nd associated cloud, not
+# its 6th; it waited only for a velocity it never uses (use_estimated_velocity false), 0.5 s
+# live. test/test_lane_height_check.py holds the copy to upstream otherwise.
 /**:
   ros__parameters:
     obstacle_stop:
@@ -117,7 +120,7 @@
           use_estimated_velocity: false
           min_clamp_velocity: 0.0
           max_clamp_velocity: 20.0
-          required_velocity_count: 5
+          required_velocity_count: 1 # upstream 5; scensim issue 180, a3: the stop from the 2nd cloud, not the 6th (the velocity is unused)
           lpf_gain: 0.9
         height_margin:
           margin_from_top: 0.5 # [m] margin from the top of the ego vehicle
