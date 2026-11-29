@@ -1,10 +1,13 @@
 # autoware_launch 1.5.0's obstacle_stop.param.yaml with two changes for lane_height_check (scensim
 # issue 180): check_inside.pointcloud true (I2), so obstacle_stop stops for the points of the
 # motion velocity planner's pointcloud input, which with lane_height_check:=true is the check's
-# output alone; and stop_planning.min_on_duration 0.1 s, not 0.3 (remedy b2: the decision 0.2 s
-# sooner, so the car stops about 0.6 m short of a 15 cm rock at 4.17 m/s; it applies to every
-# obstacle obstacle_stop considers, objects too). test/test_lane_height_check.py holds it to
-# upstream otherwise.
+# output alone; and stop_planning.min_on_duration 0.1 s, not 0.3 (remedy b2, the user's choice).
+# min_on_duration is inert here: with max_negative_velocity -100 (upstream's value, kept), every
+# stop obstacle's velocity is at least -100, so ObstacleStopModule::plan_stop returns its stop
+# point before the PathLengthBuffer that applies min_on_duration (autoware_core 1.5.0,
+# obstacle_stop_module.cpp). The live lap at scensim 80000e03 took the same 6 planner cycles to
+# its first factor as R180_NH1 at 0.3 s (scensim issue 180). Whether to keep 0.1 or return to
+# 0.3 is the user's. test/test_lane_height_check.py holds the copy to upstream otherwise.
 /**:
   ros__parameters:
     obstacle_stop:

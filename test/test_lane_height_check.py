@@ -637,8 +637,8 @@ def test_the_launch_wires_only_the_motion_velocity_planner():
 
 def test_obstacle_stop_copy_differs_from_upstream_only_in_the_pointcloud_check_and_min_on():
     """The copy: check_inside.pointcloud true (I2), and stop_planning.min_on_duration 0.1 s, not
-    0.3 (scensim issue 180, remedy b2: the decision 0.2 s sooner stops short of a 15 cm rock at
-    4.17 m/s)."""
+    0.3 (scensim issue 180, remedy b2, the user's choice; inert under max_negative_velocity
+    -100, as the copy's header says)."""
     import yaml
     up = Path("/opt/autoware/1.5.0/share/autoware_launch/config/planning/scenario_planning/"
               "lane_driving/motion_planning/motion_velocity_planner/obstacle_stop.param.yaml")
