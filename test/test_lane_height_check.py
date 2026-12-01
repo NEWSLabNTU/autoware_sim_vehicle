@@ -1197,34 +1197,49 @@ def test_n1_the_node_takes_only_the_newest_cloud_and_reads_poses_in_their_own_gr
         rclpy.shutdown()
 
 
-def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
-                                                                            monkeypatch):
-    """Clouds and poses at 20 Hz, each frame slowed to 70 ms as live: the node takes the newest
-    cloud, so its output is at most about two frames old, and the poses keep flowing, so the
-    pose it maps a cloud by is never older than the cloud (pose_age 0)."""
+def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False):
+    """Clouds and poses published every 0.05 s for 3 s, each node frame slowed to 70 ms as live;
+    `stretch` multiplies both (and the run's length), as a loaded host stretches every timing in
+    the process alike. Returns each output's age on the clock (s), each output's frames
+    behind (the clouds the test published after that output's cloud and before receiving it),
+    and the status lines' pose ages. `backlog`: the node's cloud subscription is made depth 10,
+    reliable (a queue that backs up), the regression n2 guards against (scensim issue 228)."""
     rclpy = pytest.importorskip("rclpy")
     import json
     import threading
+    import rclpy.node
     from nav_msgs.msg import Odometry
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import PointCloud2
     from std_msgs.msg import String
     real_step = L.step
 
+    period = 0.05 * stretch
+
     def slow_step(*a, **k):
-        time.sleep(0.070)
+        time.sleep(0.070 * stretch)
         return real_step(*a, **k)
 
     monkeypatch.setattr(L, "step", slow_step)
+    if backlog:
+        real_sub = rclpy.node.Node.create_subscription
+
+        def deep(self, kind, topic, cb, qos, **k):
+            if topic == "~/input/pointcloud":
+                qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+            return real_sub(self, kind, topic, cb, qos, **k)
+
+        monkeypatch.setattr(rclpy.node.Node, "create_subscription", deep)
     rclpy.init(args=node_params(tmp_path))
     try:
         node = L.Node()
         peer = rclpy.create_node("lane_height_check_test_keepup")
-        lag, status = [], []
+        got, status, sent = [], [], []
         clock = peer.get_clock()
         peer.create_subscription(
             PointCloud2, "/lane_height_check/output/pointcloud",
-            lambda m: lag.append((clock.now() - rclpy.time.Time.from_msg(m.header.stamp))
-                                 .nanoseconds * 1e-9), 10)
+            lambda m: got.append((rclpy.time.Time.from_msg(m.header.stamp).nanoseconds,
+                                  clock.now().nanoseconds)), 10)
         peer.create_subscription(String, "/lane_height_check/debug/status",
                                  lambda m: status.append(json.loads(m.data)), 10)
         pub_c = peer.create_publisher(PointCloud2, "/lane_height_check/input/pointcloud", 10)
@@ -1236,7 +1251,7 @@ def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_p
         for t in threads:
             t.start()
         cloud = np.r_[road(2, 30, -3, 3), box(15.0, 1.0, 0.3, 0.15)].astype(np.float32)
-        t_end = time.monotonic() + 3.0
+        t_end = time.monotonic() + 3.0 * stretch
         while time.monotonic() < t_end:
             stamp = clock.now().to_msg()
             o = Odometry()
@@ -1244,16 +1259,47 @@ def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_p
             o.pose.pose.orientation.w = 1.0
             pub_o.publish(o)
             pub_c.publish(L.to_cloud(cloud, stamp, "base_link"))
-            time.sleep(0.05)
+            sent.append(rclpy.time.Time.from_msg(stamp).nanoseconds)
+            time.sleep(period)
         time.sleep(0.3)
         ex.shutdown()
         pex.shutdown()
+        lag = [(now - st) * 1e-9 for st, now in got]
+        behind = [sum(1 for s in sent if st < s <= now) for st, now in got]
         ages = [s["pose_age"] for s in status if s.get("pose")]
-        assert len(lag) >= 10 and len(ages) >= 10, (len(lag), len(ages))
-        assert np.median(lag) < 0.15, f"output {np.median(lag):.3f} s old"
-        assert np.median(ages) <= 0.0 + 1e-6, f"pose_age {np.median(ages):.3f} s"
+        return lag, behind, ages
     finally:
         rclpy.shutdown()
+
+
+def assert_keeps_up(lag, behind, ages):
+    assert len(lag) >= 10 and len(ages) >= 10, (len(lag), len(ages))
+    assert np.median(lag) < 0.15, f"output {np.median(lag):.3f} s old"
+    assert np.median(ages) <= 0.0 + 1e-6, f"pose_age {np.median(ages):.3f} s"
+
+
+def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
+                                                                            monkeypatch):
+    """Clouds and poses at 20 Hz, each frame slowed to 70 ms as live: the node takes the newest
+    cloud, so its output is at most about two frames old, and the poses keep flowing, so the
+    pose it maps a cloud by is never older than the cloud (pose_age 0)."""
+    assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
+
+
+def test_n2b_a_loaded_host_stretches_the_seconds_not_the_frames(tmp_path, monkeypatch):
+    """n2 on a loaded host, as twice as slow everywhere: the test's publish loop every 0.1 s, each
+    node frame 140 ms (scensim issue 228: at load 67 to 133 the loop's period went from 0.054 s
+    to 0.078-0.098 s and n2's median age to 0.136-0.154 s). The node keeps up as well as at
+    20 Hz, the same frames behind, so n2's check must pass; an age limit in seconds does not."""
+    assert_keeps_up(*keepup_run(tmp_path, monkeypatch, stretch=2.0))
+
+
+def test_n2c_a_backed_up_queue_fails_n2s_check(tmp_path, monkeypatch):
+    """The regression n2 guards against: a cloud queue that backs up (depth 10, reliable), so the
+    node works through old clouds (measured 8 to 9 frames behind at the median, 0.53 to 0.57 s
+    old; scensim issue 228). n2's check must fail on it."""
+    with pytest.raises(AssertionError):
+        assert_keeps_up(*keepup_run(tmp_path, monkeypatch, backlog=True))
 
 
 # --- the hold survives an overshoot (scensim issue 180, R180_E1B2_A2 and B1) -----------------
