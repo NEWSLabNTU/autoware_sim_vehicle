@@ -101,3 +101,26 @@ def test_a_start_from_rest_must_move_the_car():
     r = D.judge(step, moving, 2.9)
     assert r["pass"] and 1.6 <= r["moving_after_s"] <= 1.8
     assert D.done(step, 2.0, 0.6) and not D.done(step, 2.0, 0.1)
+
+
+def test_a_steps_record_keeps_every_sample_the_judgement_saw():
+    # Scensim issue 222: the report carries each step's samples, so a judgement can be
+    # re-read (another window, the stamps) without running the car again.
+    step = D.Step("brake -4.0", "brake", -4.0)
+    samples = [{"stamp": 1010.0 + 0.05 * i, "t": 0.05 * i, "v": 6.0 - 0.2 * i, "steer": 0.0,
+                "yaw_rate": 0.001} for i in range(30)]
+    rec = D.step_record(step, 1010.0, samples)
+    assert rec["step"] == "brake -4.0" and rec["t0"] == 1010.0
+    assert rec["columns"] == ["stamp", "t", "v", "steer", "yaw_rate"]
+    assert len(rec["samples"]) == 30
+    assert rec["samples"][3] == [1010.15, 0.15, 5.4, 0.0, 0.001]
+    # the record rebuilds the samples judge() took, and its judgement with them
+    back = [dict(zip(rec["columns"], row)) for row in rec["samples"]]
+    assert D.judge(step, back, 3.005) == D.judge(step, samples, 3.005)
+
+
+def test_a_steps_record_rounds_to_what_the_stamps_hold():
+    step = D.Step("accel +1.0", "accel", 1.0)
+    rec = D.step_record(step, 1000.0, [{"stamp": 1000.0166666667, "t": 0.0166666667,
+                                        "v": 0.123456789, "steer": 0.0, "yaw_rate": 0.0}])
+    assert rec["samples"] == [[1000.016666667, 0.016666667, 0.123456789, 0.0, 0.0]]
