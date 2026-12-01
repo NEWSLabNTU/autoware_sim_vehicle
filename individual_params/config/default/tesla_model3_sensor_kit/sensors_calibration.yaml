@@ -1,4 +1,4 @@
-# Generated from sim_vehicle_spec/vehicles/tesla_model3.yaml (spec_hash 4d2bbaff65967b5aeb6f9fd35e0fc9b8b6c575824ad57158c9f9b68db13a5d76) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+# Generated from sim_vehicle_spec/vehicles/tesla_model3.yaml (spec_hash 4087f1401f160b0c0e5998e81c9638b53e9b18774ec0a7530ed87610b76d4768) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
 # base_link -> sensor_kit_base_link (the kit's mount).
 base_link:
   sensor_kit_base_link:
