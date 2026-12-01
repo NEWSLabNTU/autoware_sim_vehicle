@@ -1197,13 +1197,14 @@ def test_n1_the_node_takes_only_the_newest_cloud_and_reads_poses_in_their_own_gr
         rclpy.shutdown()
 
 
-def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False):
+def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
     """Clouds and poses published every 0.05 s for 3 s, each node frame slowed to 70 ms as live;
     `stretch` multiplies both (and the run's length), as a loaded host stretches every timing in
     the process alike. Returns each output's age on the clock (s), each output's frames
     behind (the clouds the test published after that output's cloud and before receiving it),
     and the status lines' pose ages. `backlog`: the node's cloud subscription is made depth 10,
-    reliable (a queue that backs up), the regression n2 guards against (scensim issue 228)."""
+    reliable (a queue that backs up), the regression n2 guards against (scensim issue 228);
+    `frame`: the node frame's length before the stretch."""
     rclpy = pytest.importorskip("rclpy")
     import json
     import threading
@@ -1217,7 +1218,7 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False):
     period = 0.05 * stretch
 
     def slow_step(*a, **k):
-        time.sleep(0.070 * stretch)
+        time.sleep(frame * stretch)
         return real_step(*a, **k)
 
     monkeypatch.setattr(L, "step", slow_step)
@@ -1273,8 +1274,17 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False):
 
 
 def assert_keeps_up(lag, behind, ages):
+    """The node keeps up: counted in frames, not seconds (scensim issue 228). An output's cloud
+    waits less than one publish period for the node (it takes the newest cloud, depth 1), and its
+    frame takes 70 ms, under 1.4 periods at 20 Hz; so it arrives at most about 2 frames behind
+    the newest published cloud, median 2 or fewer, with jitter seen up to 4 (about 400 outputs at
+    load 7 to 133). The bounds: median 2 and max 6. A backed-up queue measured 8 to 9 at the
+    median and 11 at most. Seconds are not a bound: on a loaded host the whole process slows, and
+    n2's median age reached 0.154 s at load 133 with the outputs still 1 frame behind."""
     assert len(lag) >= 10 and len(ages) >= 10, (len(lag), len(ages))
-    assert np.median(lag) < 0.15, f"output {np.median(lag):.3f} s old"
+    assert np.median(behind) <= 2 and max(behind) <= 6, (
+        f"outputs {np.median(behind):.0f} frames behind at the median, {max(behind)} at most "
+        f"({np.median(lag):.3f} s old)")
     assert np.median(ages) <= 0.0 + 1e-6, f"pose_age {np.median(ages):.3f} s"
 
 
@@ -1297,9 +1307,12 @@ def test_n2b_a_loaded_host_stretches_the_seconds_not_the_frames(tmp_path, monkey
 def test_n2c_a_backed_up_queue_fails_n2s_check(tmp_path, monkeypatch):
     """The regression n2 guards against: a cloud queue that backs up (depth 10, reliable), so the
     node works through old clouds (measured 8 to 9 frames behind at the median, 0.53 to 0.57 s
-    old; scensim issue 228). n2's check must fail on it."""
+    old; scensim issue 228). n2's check must fail on it. A queue backs up only while clouds come
+    faster than the node takes them, and at load 127 the test's loop slowed past the 70 ms frame
+    (no backlog formed once), so here each frame takes 150 ms, which a loaded loop (0.1 s
+    measured at most) still outpaces."""
     with pytest.raises(AssertionError):
-        assert_keeps_up(*keepup_run(tmp_path, monkeypatch, backlog=True))
+        assert_keeps_up(*keepup_run(tmp_path, monkeypatch, backlog=True, frame=0.150))
 
 
 # --- the hold survives an overshoot (scensim issue 180, R180_E1B2_A2 and B1) -----------------
