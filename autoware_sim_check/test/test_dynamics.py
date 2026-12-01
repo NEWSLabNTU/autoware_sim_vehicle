@@ -124,3 +124,22 @@ def test_a_steps_record_rounds_to_what_the_stamps_hold():
     rec = D.step_record(step, 1000.0, [{"stamp": 1000.0166666667, "t": 0.0166666667,
                                         "v": 0.123456789, "steer": 0.0, "yaw_rate": 0.0}])
     assert rec["samples"] == [[1000.016666667, 0.016666667, 0.123456789, 0.0, 0.0]]
+
+
+def test_a_steps_record_carries_its_timing_when_given():
+    # scensim issue 223: the wall time and the /clock the check held at the step's start (t0),
+    # at its first publish (with the Control's stamp) and when it judged the step done
+    step = D.Step("brake -4.0", "brake", -4.0)
+    timing = {"t0_wall": 1764590000.123, "t0_clock": 1010.0,
+              "first_send_wall": 1764590000.125, "first_send_clock": 1010.0,
+              "first_send_stamp": 1010.0, "done_wall": 1764590003.5, "done_clock": 1013.25}
+    rec = D.step_record(step, 1010.0, [], timing)
+    assert rec["timing"] == timing
+    # without, the record is as before
+    assert "timing" not in D.step_record(step, 1010.0, [])
+
+
+def test_a_steps_timing_is_rounded_to_the_microsecond():
+    step = D.Step("accel +1.0", "accel", 1.0)
+    rec = D.step_record(step, 1000.0, [], {"t0_wall": 1764590000.1234567891, "t0_clock": None})
+    assert rec["timing"] == {"t0_wall": 1764590000.123457, "t0_clock": None}

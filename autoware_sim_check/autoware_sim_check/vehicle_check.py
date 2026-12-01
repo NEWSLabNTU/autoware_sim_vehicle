@@ -193,6 +193,7 @@ class Check(Node):
             g.stamp = now
             g.command = GearCommand.DRIVE
             gear.publish(g)
+            return now.sec + now.nanosec * 1e-9
 
         # Stand still first: the stop the run starts from.
         t_end = time.monotonic() + 3.0
@@ -207,6 +208,9 @@ class Check(Node):
             log.info(f"step {step.name}")
             self.recording = []
             t0 = self.clock
+            # scensim issue 223: when the step starts, first publishes and ends, by the wall
+            # clock and by the /clock the check holds; a stall between steps shows in the wall
+            timing = {"t0_wall": time.time(), "t0_clock": t0}
             # A simulator whose clock stopped ends the step, and the run with it.
             wall_end = time.monotonic() + WALL_PER_STEP
             while rclpy.ok():
@@ -220,12 +224,16 @@ class Check(Node):
                                            "simulation time: the simulator stopped"})
                     self.recording = None
                     return results
-                send(*D.command(step, t, v, sp))
+                stamp = send(*D.command(step, t, v, sp))
+                if "first_send_wall" not in timing:
+                    timing.update(first_send_wall=time.time(), first_send_clock=self.clock,
+                                  first_send_stamp=stamp)
                 self.spin_for(0.03, sim=False)
+            timing.update(done_wall=time.time(), done_clock=self.clock)
             samples = [dict(s, t=s["stamp"] - t0) for s in self.recording]
             self.recording = None
             r = D.judge(step, samples, L, sp)
-            self.records.append(D.step_record(step, t0, samples))
+            self.records.append(D.step_record(step, t0, samples, timing))
             log.info(json.dumps(r))
             results.append(r)
         t_end = time.monotonic() + 3.0

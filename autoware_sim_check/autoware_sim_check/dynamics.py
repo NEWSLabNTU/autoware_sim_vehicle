@@ -121,12 +121,17 @@ def slope(ts, vs):
 SAMPLE_COLUMNS = ["stamp", "t", "v", "steer", "yaw_rate"]
 
 
-def step_record(step, t0, samples):
+def step_record(step, t0, samples, timing=None):
     """A step's samples as the report keeps them (scensim issue 222): its name, the stamp it
     started at and one row per sample (SAMPLE_COLUMNS, rounded to 1 ns and 1e-9), so a
-    judgement can be re-read without running the car again."""
-    return {"step": step.name, "t0": t0, "columns": list(SAMPLE_COLUMNS),
-            "samples": [[round(float(s[k]), 9) for k in SAMPLE_COLUMNS] for s in samples]}
+    judgement can be re-read without running the car again. With `timing` (scensim issue 223:
+    the wall time and the /clock the check held at the step's start, its first publish and
+    its end), the record carries it too, each value rounded to the microsecond."""
+    rec = {"step": step.name, "t0": t0, "columns": list(SAMPLE_COLUMNS),
+           "samples": [[round(float(s[k]), 9) for k in SAMPLE_COLUMNS] for s in samples]}
+    if timing is not None:
+        rec["timing"] = {k: (None if v is None else round(float(v), 6)) for k, v in timing.items()}
+    return rec
 
 
 def judge(step, samples, wheel_base, sp=ROAD):
