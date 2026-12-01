@@ -93,6 +93,7 @@ class Check(Node):
         self.vel = None          # (stamp, longitudinal, heading_rate)
         self.steer = 0.0
         self.recording = None    # list the samples go to while a step runs
+        self.records = []        # each judged step's samples (dynamics.step_record)
         # Best effort takes /clock from a reliable publisher and from a best-effort one.
         self.create_subscription(Clock, "/clock", self.on_clock, qos_profile_sensor_data)
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -224,6 +225,7 @@ class Check(Node):
             samples = [dict(s, t=s["stamp"] - t0) for s in self.recording]
             self.recording = None
             r = D.judge(step, samples, L, sp)
+            self.records.append(D.step_record(step, t0, samples))
             log.info(json.dumps(r))
             results.append(r)
         t_end = time.monotonic() + 3.0
@@ -261,6 +263,7 @@ def main(argv=None):
         if args.what in ("dynamics", "all"):
             d = node.dynamics()
             report["dynamics"] = d
+            report["samples"] = node.records
             for r in d:
                 print(f"{'PASS' if r['pass'] else 'FAIL'}  {json.dumps(r)}")
             ok &= all(r["pass"] for r in d)

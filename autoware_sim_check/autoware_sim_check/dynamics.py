@@ -118,6 +118,17 @@ def slope(ts, vs):
     return sum((t - mt) * (v - mv) for t, v in zip(ts, vs)) / den if den > 0 else None
 
 
+SAMPLE_COLUMNS = ["stamp", "t", "v", "steer", "yaw_rate"]
+
+
+def step_record(step, t0, samples):
+    """A step's samples as the report keeps them (scensim issue 222): its name, the stamp it
+    started at and one row per sample (SAMPLE_COLUMNS, rounded to 1 ns and 1e-9), so a
+    judgement can be re-read without running the car again."""
+    return {"step": step.name, "t0": t0, "columns": list(SAMPLE_COLUMNS),
+            "samples": [[round(float(s[k]), 9) for k in SAMPLE_COLUMNS] for s in samples]}
+
+
 def judge(step, samples, wheel_base, sp=ROAD):
     """{step, request, measured, error, pass, ...} from a step's samples: dicts with t (s
     into the step), v, steer (the reported tire angle), yaw_rate."""
