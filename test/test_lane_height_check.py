@@ -1162,8 +1162,7 @@ def test_l3_is_a_perf_test():
     assert "perf" in marks and "skipif" not in marks
 
 
-@pytest.mark.skipif(os.environ.get("SCENSIM_SLOW_CI") == "1",
-                    reason="SCENSIM_SLOW_CI=1: a timing guard is not run on a slow host")
+@pytest.mark.perf
 def test_l3_a_live_sized_frame_on_the_route_takes_under_20_ms(tmp_path):
     c = checker(straight_map(tmp_path))
     car = pose(20.0, 1.0)

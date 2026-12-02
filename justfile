@@ -22,8 +22,13 @@ check-generated:
 
 # The generated packages are current, and the unit tests
 test: check-generated
-    python3 -m pytest -q test
+    python3 -m pytest -q -m "not perf" test
     cd autoware_sim_check && python3 -m pytest -q -p no:cacheprovider test
+
+# The wall-clock speed checks `just test` leaves out (marked perf; scensim issue 237): run them
+# on an idle host
+perf:
+    python3 -m pytest -q -m perf test
 
 # The tests, pyflakes, and the profile's copies of autoware_launch's components still
 # derive from upstream's
