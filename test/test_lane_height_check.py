@@ -1153,6 +1153,15 @@ def test_l2_on_a_hairpin_the_route_reach_keeps_exactly_the_points_it_kept(tmp_pa
     assert np.array_equal(got, want)
 
 
+def test_l3_is_a_perf_test():
+    """Scensim issue 237: how fast code runs is not asserted in seconds in `just test`; with no
+    slower path in the process to compare with, the 20 ms check is a perf test, which `just test`
+    leaves out and `just perf` runs on an idle host."""
+    marks = {m.name for m in getattr(test_l3_a_live_sized_frame_on_the_route_takes_under_20_ms,
+                                     "pytestmark", [])}
+    assert "perf" in marks and "skipif" not in marks
+
+
 @pytest.mark.skipif(os.environ.get("SCENSIM_SLOW_CI") == "1",
                     reason="SCENSIM_SLOW_CI=1: a timing guard is not run on a slow host")
 def test_l3_a_live_sized_frame_on_the_route_takes_under_20_ms(tmp_path):
