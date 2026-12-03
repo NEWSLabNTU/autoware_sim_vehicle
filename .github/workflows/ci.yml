@@ -2,8 +2,8 @@
 # required check, `CI`, never path-filtered (a check that never reports blocks forever); what it
 # runs depends on the event, as in scensim's ci.yml and sim_vehicle_ecu's.
 #
-#   pull_request   the PR lane: `pr (ros)`, in ghcr.io/newslabntu/scensim-ci with ROS 2 Humble
-#                  sourced (autoware_sim_check's tests and 19 others import rclpy): the generated
+#   pull_request   the PR lane: `pr (ros)`, in ghcr.io/newslabntu/scensim-ci with Autoware
+#                  1.5.0 sourced (autoware_sim_check's tests and 19 others import rclpy or its messages): the generated
 #                  packages' staleness check, the unit tests without the perf ones,
 #                  autoware_sim_check's tests and pyflakes (`just test`, `just check`'s lint);
 #                  `pr (python 3.12)`, a plain runner: the staleness check and the tests that
@@ -57,10 +57,11 @@ jobs:
           submodules: recursive   # deps/sim_vehicle_spec: the generator reads the specs
       - name: Generated packages up to date
         run: python3 -m autoware_gen --check
-      - name: Tests (ROS sourced) and pyflakes
+      - name: Tests (Autoware sourced) and pyflakes
         run: |
           set -e
-          source /opt/ros/humble/setup.bash
+          # Autoware 1.5.0, not ROS alone: lane_height_check's node tests import its messages
+          source /opt/autoware/1.5.0/setup.bash
           start=$(date +%s)
           python3 -m pytest -q -p no:cacheprovider -m "not perf" test
           (cd autoware_sim_check && python3 -m pytest -q -p no:cacheprovider test)
