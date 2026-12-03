@@ -30,10 +30,14 @@ test: check-generated
 perf:
     python3 -m pytest -q -m perf test
 
-# The tests, pyflakes, and the profile's copies of autoware_launch's components still
-# derive from upstream's
+# The tests, ruff F (pyflakes over the repository, deps/ excluded), and the profile's copies of
+# autoware_launch's components still derive from upstream's
 check: test
-    python3 -m pyflakes autoware_gen test autoware_sim_check autoware_sim_pilot autoware_sim_profile
+    #!/usr/bin/env bash
+    set -euo pipefail
+    subs=$(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}' | paste -sd, -)
+    test -n "$subs"
+    ruff check --isolated --select F --extend-exclude "$subs" .
     scripts/sync_control_component.sh --check
     scripts/sync_perception_component.sh --check
     scripts/sync_planning_component.sh --check

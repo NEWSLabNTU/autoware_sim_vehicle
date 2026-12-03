@@ -5,7 +5,7 @@
 #   pull_request   the PR lane: `pr (ros)`, in ghcr.io/newslabntu/scensim-ci with Autoware
 #                  1.5.0 sourced (autoware_sim_check's tests and 19 others import rclpy or its messages): the generated
 #                  packages' staleness check, the unit tests without the perf ones,
-#                  autoware_sim_check's tests and pyflakes (`just test`, `just check`'s lint);
+#                  autoware_sim_check's tests and ruff F (`just test`, `just check`'s lint);
 #                  `pr (python 3.12)`, a plain runner: the staleness check and the tests that
 #                  need no ROS, on Jazzy's Python
 #   merge_group    the queue lane (`queue`): `colcon build` at the deps/ pin (sim_vehicle_spec)
@@ -56,7 +56,7 @@ jobs:
           submodules: recursive   # deps/sim_vehicle_spec: the generator reads the specs
       - name: Generated packages up to date
         run: python3 -m autoware_gen --check
-      - name: Tests (Autoware sourced) and pyflakes
+      - name: Tests (Autoware sourced) and ruff F
         run: |
           set -e
           # Autoware 1.5.0, not ROS alone: lane_height_check's node tests import its messages
@@ -64,8 +64,13 @@ jobs:
           start=$(date +%s)
           python3 -m pytest -q -p no:cacheprovider -m "not perf" test
           (cd autoware_sim_check && python3 -m pytest -q -p no:cacheprovider test)
-          python3 -m pip install -q --target /tmp/tools pyflakes
-          PYTHONPATH=/tmp/tools python3 -m pyflakes autoware_gen test autoware_sim_check autoware_sim_pilot autoware_sim_profile
+          # ruff F (pyflakes) over this repository's own Python, at the version scensim's CI
+          # image pins; each submodule is linted in its own repository, so .gitmodules' paths
+          # are excluded, read here so that a new submodule cannot slip in or out of the list
+          python3 -m pip install -q --target /tmp/tools "ruff==0.16.10"
+          subs=$(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}' | paste -sd, -)
+          test -n "$subs"
+          /tmp/tools/bin/ruff check --isolated --select F --extend-exclude "$subs" --output-format github .
           echo "ros: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   pr:

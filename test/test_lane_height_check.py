@@ -1215,7 +1215,7 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
     rclpy = pytest.importorskip("rclpy")
     import json
     import threading
-    import rclpy.node
+    import rclpy.node  # noqa: F811  loads the submodule the monkeypatch below reads (rclpy.node.Node)
     from nav_msgs.msg import Odometry
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import PointCloud2
