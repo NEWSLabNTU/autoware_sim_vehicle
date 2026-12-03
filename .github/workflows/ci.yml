@@ -2,9 +2,12 @@
 # required check, `CI`, never path-filtered (a check that never reports blocks forever); what it
 # runs depends on the event, as in scensim's ci.yml and sim_vehicle_ecu's.
 #
-#   pull_request   the PR lane (`pr`), plain runners, no ROS: the generated packages' staleness
-#                  check, the unit tests without the perf ones, autoware_sim_check's tests and
-#                  pyflakes (`just test` and `just check`'s lint), on Python 3.10 and 3.12
+#   pull_request   the PR lane: `pr (ros)`, in ghcr.io/newslabntu/scensim-ci with ROS 2 Humble
+#                  sourced (autoware_sim_check's tests and 19 others import rclpy): the generated
+#                  packages' staleness check, the unit tests without the perf ones,
+#                  autoware_sim_check's tests and pyflakes (`just test`, `just check`'s lint);
+#                  `pr (python 3.12)`, a plain runner: the staleness check and the tests that
+#                  need no ROS, on Jazzy's Python
 #   merge_group    the queue lane (`queue`): `colcon build` at the deps/ pin (sim_vehicle_spec)
 #                  against Autoware 1.5.0, the profile's copies of autoware_launch's components
 #                  checked against the installed upstream (the sync scripts' --check), and the
@@ -38,33 +41,53 @@ env:
   PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
 
 jobs:
+  ros:
+    if: github.event_name != 'merge_group'
+    name: pr (ros)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    container:
+      # scensim's CI image (public); `latest` once scensim's ci-image.yml has run on its main,
+      # until then the image of scensim's branch ci-pr-lane
+      image: ghcr.io/newslabntu/scensim-ci:branch-ci-pr-lane
+      options: --init --user 1001
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # deps/sim_vehicle_spec: the generator reads the specs
+      - name: Generated packages up to date
+        run: python3 -m autoware_gen --check
+      - name: Tests (ROS sourced) and pyflakes
+        run: |
+          set -e
+          source /opt/ros/humble/setup.bash
+          start=$(date +%s)
+          python3 -m pytest -q -p no:cacheprovider -m "not perf" test
+          (cd autoware_sim_check && python3 -m pytest -q -p no:cacheprovider test)
+          python3 -m pip install -q --target /tmp/tools pyflakes
+          PYTHONPATH=/tmp/tools python3 -m pyflakes autoware_gen test autoware_sim_check autoware_sim_pilot autoware_sim_profile
+          echo "ros: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+
   pr:
     if: github.event_name != 'merge_group'
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.10", "3.12"]
-    name: pr (python ${{ matrix.python }})
+    name: pr (python 3.12)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive   # deps/sim_vehicle_spec: the generator reads the specs
+          submodules: recursive
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.12"
       - name: Tools
-        run: python -m pip install -q pytest pyflakes pyyaml numpy
-      - name: Generated packages up to date
-        run: python -m autoware_gen --check
-      - name: Tests and pyflakes
+        run: python -m pip install -q pytest pyyaml numpy
+      - name: Generated packages, the tests that need no ROS
         run: |
           start=$(date +%s)
+          python -m autoware_gen --check
           python -m pytest -q -p no:cacheprovider -m "not perf" test
-          (cd autoware_sim_check && python -m pytest -q -p no:cacheprovider test)
-          python -m pyflakes autoware_gen test autoware_sim_check autoware_sim_pilot autoware_sim_profile
-          echo "python ${{ matrix.python }}: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+          echo "python 3.12: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   queue:
     if: true   # TEMPORARY: measured on the draft PR; reverted before review
@@ -106,14 +129,14 @@ jobs:
   # The one required check. A lane skipped for this event passes; a failed or cancelled one
   # fails it.
   CI:
-    needs: [pr, queue]
+    needs: [ros, pr, queue]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verdict
         run: |
-          echo "pr ${{ needs.pr.result }}, queue ${{ needs.queue.result }}"
-          for r in "${{ needs.pr.result }}" "${{ needs.queue.result }}"; do
+          echo "ros ${{ needs.ros.result }}, pr ${{ needs.pr.result }}, queue ${{ needs.queue.result }}"
+          for r in "${{ needs.ros.result }}" "${{ needs.pr.result }}" "${{ needs.queue.result }}"; do
             case "$r" in success|skipped) ;; *) exit 1;; esac
           done
