@@ -6,7 +6,6 @@ use synthetic maps and clouds, no ROS, except the node test at the end."""
 import importlib.machinery
 import importlib.util
 import math
-import os
 import time
 from pathlib import Path
 
