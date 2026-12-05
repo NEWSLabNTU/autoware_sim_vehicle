@@ -1,0 +1,3 @@
+# Generated from sim_vehicle_spec/vehicles/nissan_micra.yaml (spec_hash 9aba2f2b9963d6d96101304ce6bb946f47c1076ab84188a7fe9bbd12809ecdee) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+spec_hash: 9aba2f2b9963d6d96101304ce6bb946f47c1076ab84188a7fe9bbd12809ecdee
+name: nissan_micra

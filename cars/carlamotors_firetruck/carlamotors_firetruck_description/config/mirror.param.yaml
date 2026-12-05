@@ -1,0 +1,9 @@
+# Generated from sim_vehicle_spec/vehicles/carlamotors_firetruck.yaml (spec_hash 75fb4419a9706b10ff7592f466c3488554e1a8ff47fbddb2e52e4f3e17d083d9) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+/**:
+  ros__parameters:
+    min_longitudinal_offset: 2.5
+    max_longitudinal_offset: 4.0
+    min_lateral_offset: -1.8
+    max_lateral_offset: 1.8
+    min_height_offset: 1.5
+    max_height_offset: 2.8

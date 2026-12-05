@@ -1,0 +1,15 @@
+# Generated from sim_vehicle_spec/vehicles/carlamotors_firetruck.yaml (spec_hash 75fb4419a9706b10ff7592f466c3488554e1a8ff47fbddb2e52e4f3e17d083d9) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+# Autoware's vehicle_info for carlamotors_firetruck (autoware_vehicle_info_utils::VehicleInfo).
+# Length 8.468 m, width 2.891 m, height 3.827 m.
+/**:
+  ros__parameters:
+    wheel_radius: 0.57  # ground to wheel centre
+    wheel_width: 0.315  # lateral width of the tire
+    wheel_base: 4.995  # front to rear axle centre
+    wheel_tread: 2.022  # left to right wheel centre
+    front_overhang: 1.664  # front axle to the front edge
+    rear_overhang: 1.809  # rear axle to the rear edge
+    left_overhang: 0.4345  # left wheels to the left edge
+    right_overhang: 0.4345  # right wheels to the right edge
+    vehicle_height: 3.827  # ground to the roof
+    max_steer_angle: 0.6  # bicycle-model tire angle limit, rad
