@@ -13,6 +13,7 @@ what it needs.
 | `individual_params` | Every car's sensor kit calibration, where Autoware looks it up (`config/default/<name>_sensor_kit/`) |
 | `autoware_sim_profile` | Autoware 1.5.0 or 2.0.0 set up for a simulated car, with no vehicle interface: `launch/autoware.launch.xml` ("The profile") |
 | `autoware_sim_check` | `vehicle_check`: a car's vehicle side against its spec, with no Autoware and no scenario ([docs/vehicle-contract.md](docs/vehicle-contract.md)) |
+| `sim_vehicle_interfaces` | The vehicle side's ROS interfaces for simulation: `srv/Fault.srv`, a sensor fault for a duration of sim time, which acb and aib serve and scensim's vehicle agent calls (scensim `docs/design/sensor-faults.md`) |
 | `autoware_sim_pilot` | `auto_drive`: route and engage Autoware over its API and wait for arrival, from a poses file (`config/poses/<town>.yaml`); `capture_poses`: write those files from RViz. For driving to a goal with no scenario runner |
 
 ## Build

@@ -1,0 +1,12 @@
+# A fault on one of the vehicle's sensors, for a duration of sim time (scensim
+# docs/design/sensor-faults.md). The vehicle side applies it from its next measurement and
+# answers with the onset; the end-of-fault count goes out on /scensim/vehicle/fault_done.
+string id            # the relay's fault id, echoed in the record
+string kind          # sensor_dropout
+string sensor        # a spec sensor id, velocity, steering, ecu.wheel_speed.<w>, ecu.imu
+float64 duration_s   # sim seconds, > 0
+---
+bool applied
+string reason        # why not, when not applied
+int64 onset_sim_ns   # the first affected measurement's sim time
+int64 end_sim_ns

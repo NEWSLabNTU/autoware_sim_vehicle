@@ -10,7 +10,7 @@ build:
     #!/usr/bin/env bash
     set -e
     source "{{autoware_setup}}"
-    colcon build --symlink-install --base-paths autoware_sim_profile autoware_sim_pilot autoware_sim_check cars individual_params deps/sim_vehicle_spec
+    colcon build --symlink-install --base-paths autoware_sim_profile autoware_sim_pilot autoware_sim_check cars individual_params sim_vehicle_interfaces deps/sim_vehicle_spec
 
 # Write every car's packages from its spec
 generate:
