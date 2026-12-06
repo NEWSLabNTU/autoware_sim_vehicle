@@ -126,3 +126,19 @@ def test_every_kit_reads_the_receivers_ins_heading():
         assert '<param name="use_gnss_ins_orientation" value="true"/>' in text, k
         assert '<remap from="autoware_orientation" to="/autoware_orientation"/>' in text, k
         assert 'value="false"' not in text, k
+
+
+def test_the_micra_and_firetruck_have_every_autoware_package():
+    # scensim issue 172: the bodies of issue 171 drive as an Autoware ego (vehicle_model:=<car>
+    # sensor_model:=<car>_sensor_kit); their pedal maps come from issue 171's measurements
+    for car, wheel_base, mount_z in (("nissan_micra", "2.49", "1.75"),
+                                     ("carlamotors_firetruck", "4.995", "3.95")):
+        d = ROOT / "cars" / car
+        for pkg in ("description", "launch", "sensor_kit_description", "sensor_kit_launch"):
+            assert (d / f"{car}_{pkg}" / "package.xml").is_file(), (car, pkg)
+        info = (d / f"{car}_description/config/vehicle_info.param.yaml").read_text()
+        assert f"wheel_base: {wheel_base}" in info, car
+        params = ROOT / "individual_params/config/default" / f"{car}_sensor_kit"
+        kit = (params / "sensors_calibration.yaml").read_text()
+        assert f"z: {mount_z}" in kit, car
+        assert (params / "sensor_kit_calibration.yaml").is_file(), car

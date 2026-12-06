@@ -1,0 +1,15 @@
+# Generated from sim_vehicle_spec/vehicles/nissan_micra.yaml (spec_hash 9aba2f2b9963d6d96101304ce6bb946f47c1076ab84188a7fe9bbd12809ecdee) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+# Autoware's vehicle_info for nissan_micra (autoware_vehicle_info_utils::VehicleInfo).
+# Length 3.634 m, width 1.845 m, height 1.501 m.
+/**:
+  ros__parameters:
+    wheel_radius: 0.34  # ground to wheel centre
+    wheel_width: 0.175  # lateral width of the tire
+    wheel_base: 2.49  # front to rear axle centre
+    wheel_tread: 1.401  # left to right wheel centre
+    front_overhang: 0.644  # front axle to the front edge
+    rear_overhang: 0.5  # rear axle to the rear edge
+    left_overhang: 0.222  # left wheels to the left edge
+    right_overhang: 0.222  # right wheels to the right edge
+    vehicle_height: 1.501  # ground to the roof
+    max_steer_angle: 0.55  # bicycle-model tire angle limit, rad

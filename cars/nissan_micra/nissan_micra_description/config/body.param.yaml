@@ -1,0 +1,5 @@
+# Generated from sim_vehicle_spec/vehicles/nissan_micra.yaml (spec_hash 9aba2f2b9963d6d96101304ce6bb946f47c1076ab84188a7fe9bbd12809ecdee) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+# The body of nissan_micra: ground clearance, unladen (the spec's body.ground_clearance).
+/**:
+  ros__parameters:
+    ground_clearance: 0.15  # m, ground to the underbody

@@ -1,0 +1,5 @@
+# Generated from sim_vehicle_spec/vehicles/carlamotors_firetruck.yaml (spec_hash 75fb4419a9706b10ff7592f466c3488554e1a8ff47fbddb2e52e4f3e17d083d9) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+# The body of carlamotors_firetruck: ground clearance, unladen (the spec's body.ground_clearance).
+/**:
+  ros__parameters:
+    ground_clearance: 0.25  # m, ground to the underbody

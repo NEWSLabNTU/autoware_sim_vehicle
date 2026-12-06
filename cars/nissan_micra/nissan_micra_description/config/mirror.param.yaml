@@ -1,0 +1,9 @@
+# Generated from sim_vehicle_spec/vehicles/nissan_micra.yaml (spec_hash 9aba2f2b9963d6d96101304ce6bb946f47c1076ab84188a7fe9bbd12809ecdee) by autoware_gen (autoware_sim_vehicle `just generate`): do not edit; change the spec and regenerate.
+/**:
+  ros__parameters:
+    min_longitudinal_offset: 1.2
+    max_longitudinal_offset: 2.4
+    min_lateral_offset: -1.0
+    max_lateral_offset: 1.0
+    min_height_offset: 0.8
+    max_height_offset: 1.3
