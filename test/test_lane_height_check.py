@@ -1350,7 +1350,7 @@ def test_n2f_a_single_threaded_node_starves_the_poses_and_fails_n2s_check(tmp_pa
     """The regression itself: the node's executor single-threaded, so each pose waits behind
     a 70 ms frame. n2's check must fail on its pose ages."""
     rclpy = pytest.importorskip("rclpy")
-    import rclpy.executors
+    import rclpy.executors  # noqa: F811  loads the submodule (rclpy.executors) used below
     monkeypatch.setattr(L, "executor", lambda: rclpy.executors.SingleThreadedExecutor())
     with pytest.raises(AssertionError, match="pose_age"):
         assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
