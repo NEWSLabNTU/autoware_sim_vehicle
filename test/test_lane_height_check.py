@@ -1308,6 +1308,25 @@ def assert_keeps_up(lag, behind, ages, period):
         f"of {period:.3f} s or more: the poses wait behind the frames")
 
 
+def test_n2x_a_crash_in_a_live_executor_run_fails_its_test_with_the_trace():
+    """scensim issue 246: a live executor run (keepup_run) segfaulted pytest itself, mid-GC in
+    rclpy's multi-threaded executor, and with it the whole gate. Each run is now made in a child
+    process: a crash there fails that test, with every thread's trace (faulthandler) in the
+    message, and the rest of the session goes on. Containment, not the root cause."""
+    import os
+    import signal
+
+    def crash():
+        os.kill(os.getpid(), signal.SIGSEGV)
+
+    with pytest.raises(AssertionError) as e:
+        in_child(crash)
+    assert "signal 11" in str(e.value) and "Fatal Python error" in str(e.value)
+    assert in_child(lambda: [1.5, 2]) == [1.5, 2]
+    with pytest.raises(AssertionError, match="ValueError: no"):
+        in_child(lambda: (_ for _ in ()).throw(ValueError("no")))
+
+
 def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
                                                                             monkeypatch):
     """Clouds and poses at 20 Hz, each frame slowed to 70 ms as live: the node takes the newest
