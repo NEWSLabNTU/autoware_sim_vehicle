@@ -1204,7 +1204,78 @@ def test_n1_the_node_takes_only_the_newest_cloud_and_reads_poses_in_their_own_gr
         rclpy.shutdown()
 
 
-def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
+def in_child(fn, *args, timeout=300.0):
+    """fn(*args) in a child process, its value returned (scensim issue 246). A crash there
+    fails the test with every thread's trace (faulthandler) instead of killing pytest and the
+    gate; an exception fails it with the exception; a child still running after `timeout` s
+    dumps its threads and is killed. The child is spawned, not forked: a fork of a process
+    whose earlier tests ran rclpy (DDS threads holding locks) hung; so `fn` is a module-level
+    function and its arguments are picklable."""
+    import multiprocessing
+    import os
+    import signal
+    import tempfile
+    ctx = multiprocessing.get_context("spawn")
+    recv, send = ctx.Pipe(duplex=False)
+    with tempfile.NamedTemporaryFile("w+", suffix=".trace", delete=False) as f:
+        trace = f.name
+    child = ctx.Process(target=_child_main, args=(send, trace, fn, args), daemon=True)
+    child.start()
+    send.close()
+    try:
+        got = None
+        if recv.poll(timeout):
+            try:
+                got = recv.recv()
+            except EOFError:   # the child died before it could answer
+                pass
+        child.join(10.0)
+        if got is not None and got[0] == "value":
+            return got[1]
+        if got is not None:
+            raise AssertionError(f"in the child process:\n{got[1]}")
+        if child.is_alive():
+            os.kill(child.pid, signal.SIGABRT)   # faulthandler dumps every thread first
+            child.join(5.0)
+            if child.is_alive():
+                child.kill()
+            child.join(5.0)
+            with open(trace) as f:
+                dump = f.read()
+            raise AssertionError(f"the child process still ran after {timeout:.0f} s:\n{dump}")
+        code = child.exitcode
+        with open(trace) as f:
+            dump = f.read()
+        what = f"signal {-code}" if code is not None and code < 0 else f"exit {code}"
+        raise AssertionError(f"the child process died ({what}):\n{dump}")
+    finally:
+        os.unlink(trace)
+
+
+def _child_main(send, trace, fn, args):
+    """in_child's child: faulthandler to `trace`, fn's value or error back through `send`."""
+    import faulthandler
+    import os
+    import traceback
+    out = open(trace, "w")
+    faulthandler.enable(out, all_threads=True)
+    try:
+        send.send(("value", fn(*args)))
+    except BaseException:   # everything goes back, pytest's Skipped too
+        send.send(("error", traceback.format_exc()))
+    finally:
+        send.close()
+        out.flush()
+        os._exit(0)
+
+
+def keepup_run(tmp_path, stretch=1.0, backlog=False, frame=0.070, single_threaded=False):
+    """_keepup_run in a child process (in_child; scensim issue 246)."""
+    pytest.importorskip("rclpy")
+    return in_child(_keepup_run, tmp_path, stretch, backlog, frame, single_threaded)
+
+
+def _keepup_run(tmp_path, stretch=1.0, backlog=False, frame=0.070, single_threaded=False):
     """Clouds and poses published every 0.05 s for 3 s, each node frame slowed to 70 ms as live;
     `stretch` multiplies both (and the run's length), as a loaded host stretches every timing in
     the process alike. Returns each output's age on the clock (s), each output's frames
@@ -1212,7 +1283,9 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
     the status lines' pose ages, and the publish loop's period as it ran (median, s).
     `backlog`: the node's cloud subscription is made depth 10,
     reliable (a queue that backs up), the regression n2 guards against (scensim issue 228);
-    `frame`: the node frame's length before the stretch."""
+    `frame`: the node frame's length before the stretch; `single_threaded`: the node's executor
+    single-threaded (test_n2f's regression). It runs in its own process (keepup_run), so it
+    patches the module directly."""
     rclpy = pytest.importorskip("rclpy")
     import json
     import threading
@@ -1229,7 +1302,7 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
         time.sleep(frame * stretch)
         return real_step(*a, **k)
 
-    monkeypatch.setattr(L, "step", slow_step)
+    L.step = slow_step
     if backlog:
         real_sub = rclpy.node.Node.create_subscription
 
@@ -1238,7 +1311,7 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
                 qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
             return real_sub(self, kind, topic, cb, qos, **k)
 
-        monkeypatch.setattr(rclpy.node.Node, "create_subscription", deep)
+        rclpy.node.Node.create_subscription = deep
     rclpy.init(args=node_params(tmp_path))
     try:
         node = L.Node()
@@ -1253,7 +1326,8 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
                                  lambda m: status.append(json.loads(m.data)), 10)
         pub_c = peer.create_publisher(PointCloud2, "/lane_height_check/input/pointcloud", 10)
         pub_o = peer.create_publisher(Odometry, "/lane_height_check/input/kinematic_state", 10)
-        ex, pex = L.executor(), rclpy.executors.SingleThreadedExecutor()
+        ex = rclpy.executors.SingleThreadedExecutor() if single_threaded else L.executor()
+        pex = rclpy.executors.SingleThreadedExecutor()
         ex.add_node(node)
         pex.add_node(peer)
         threads = [threading.Thread(target=e.spin, daemon=True) for e in (ex, pex)]
@@ -1271,8 +1345,15 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
             sent.append(rclpy.time.Time.from_msg(stamp).nanoseconds)
             time.sleep(period)
         time.sleep(0.3)
+        # stopped and destroyed before rclpy.shutdown and before anything is collected
+        # (scensim issue 246): the executors, their threads, then both nodes
         ex.shutdown()
         pex.shutdown()
+        for t in threads:
+            t.join(5.0)
+        assert not any(t.is_alive() for t in threads), "an executor thread outlived shutdown"
+        node.destroy_node()
+        peer.destroy_node()
         lag = [(now - st) * 1e-9 for st, now in got]
         behind = [sum(1 for s in sent if st < s <= now) for st, now in got]
         ages = [s["pose_age"] for s in status if s.get("pose")]
@@ -1313,18 +1394,26 @@ def test_n2x_a_crash_in_a_live_executor_run_fails_its_test_with_the_trace():
     rclpy's multi-threaded executor, and with it the whole gate. Each run is now made in a child
     process: a crash there fails that test, with every thread's trace (faulthandler) in the
     message, and the rest of the session goes on. Containment, not the root cause."""
+    with pytest.raises(AssertionError) as e:
+        in_child(_crash)
+    assert "signal 11" in str(e.value) and "Fatal Python error" in str(e.value)
+    assert in_child(_value, 1.5) == [1.5, 2]
+    with pytest.raises(AssertionError, match="ValueError: no"):
+        in_child(_refuse)
+
+
+def _crash():
     import os
     import signal
+    os.kill(os.getpid(), signal.SIGSEGV)
 
-    def crash():
-        os.kill(os.getpid(), signal.SIGSEGV)
 
-    with pytest.raises(AssertionError) as e:
-        in_child(crash)
-    assert "signal 11" in str(e.value) and "Fatal Python error" in str(e.value)
-    assert in_child(lambda: [1.5, 2]) == [1.5, 2]
-    with pytest.raises(AssertionError, match="ValueError: no"):
-        in_child(lambda: (_ for _ in ()).throw(ValueError("no")))
+def _value(x):
+    return [x, 2]
+
+
+def _refuse():
+    raise ValueError("no")
 
 
 def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
@@ -1333,7 +1422,7 @@ def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_p
     cloud, so its output is at most about two frames old, and the poses keep flowing, so the
     pose it maps a cloud by is at most about one publish period older than the cloud: its own
     pose, or the previous one when the cloud is taken first (scensim issue 237)."""
-    assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
+    assert_keeps_up(*keepup_run(tmp_path))
 
 
 def test_n2b_a_loaded_host_stretches_the_seconds_not_the_frames(tmp_path, monkeypatch):
@@ -1341,7 +1430,7 @@ def test_n2b_a_loaded_host_stretches_the_seconds_not_the_frames(tmp_path, monkey
     node frame 140 ms (scensim issue 228: at load 67 to 133 the loop's period went from 0.054 s
     to 0.078-0.098 s and n2's median age to 0.136-0.154 s). The node keeps up as well as at
     20 Hz, the same frames behind, so n2's check must pass; an age limit in seconds does not."""
-    assert_keeps_up(*keepup_run(tmp_path, monkeypatch, stretch=2.0))
+    assert_keeps_up(*keepup_run(tmp_path, stretch=2.0))
 
 
 def test_n2d_a_pose_one_publish_late_is_not_starvation():
@@ -1368,11 +1457,8 @@ def test_n2f_a_single_threaded_node_starves_the_poses_and_fails_n2s_check(tmp_pa
                                                                           monkeypatch):
     """The regression itself: the node's executor single-threaded, so each pose waits behind
     a 70 ms frame. n2's check must fail on its pose ages."""
-    rclpy = pytest.importorskip("rclpy")
-    import rclpy.executors  # noqa: F811  loads the submodule (rclpy.executors) used below
-    monkeypatch.setattr(L, "executor", lambda: rclpy.executors.SingleThreadedExecutor())
     with pytest.raises(AssertionError, match="pose_age"):
-        assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
+        assert_keeps_up(*keepup_run(tmp_path, single_threaded=True))
 
 
 def test_n2c_a_backed_up_queue_fails_n2s_check(tmp_path, monkeypatch):
@@ -1383,7 +1469,7 @@ def test_n2c_a_backed_up_queue_fails_n2s_check(tmp_path, monkeypatch):
     (no backlog formed once), so here each frame takes 150 ms, which a loaded loop (0.1 s
     measured at most) still outpaces."""
     with pytest.raises(AssertionError):
-        assert_keeps_up(*keepup_run(tmp_path, monkeypatch, backlog=True, frame=0.150))
+        assert_keeps_up(*keepup_run(tmp_path, backlog=True, frame=0.150))
 
 
 # --- the hold survives an overshoot (scensim issue 180, R180_E1B2_A2 and B1) -----------------
