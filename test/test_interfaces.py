@@ -9,7 +9,10 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "sim_vehicle_interfaces"
 
-REQUEST = [("string", "id"), ("string", "kind"), ("string", "sensor"), ("float64", "duration_s")]
+# scensim #196 (docs/design/actuator-faults.md): an actuator fault's parameter (remaining,
+# rate) rides in `value`, NaN when a kind takes none; `sensor` names the target for actuator kinds
+REQUEST = [("string", "id"), ("string", "kind"), ("string", "sensor"), ("float64", "duration_s"),
+           ("float64", "value")]
 RESPONSE = [("bool", "applied"), ("string", "reason"), ("int64", "onset_sim_ns"),
             ("int64", "end_sim_ns")]
 
