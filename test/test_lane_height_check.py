@@ -1311,6 +1311,37 @@ def test_n2b_a_loaded_host_stretches_the_seconds_not_the_frames(tmp_path, monkey
     assert_keeps_up(*keepup_run(tmp_path, monkeypatch, stretch=2.0))
 
 
+def test_n2d_a_pose_one_publish_late_is_not_starvation():
+    """scensim issue 237: in the merge queue (run 47752811495) n2's median pose_age was 0.027 s.
+    A cloud and its pose carry one stamp but come on two subscriptions in two callback groups;
+    on a loaded host the cloud is sometimes taken before its own pose is added, and is mapped by
+    the previous pose, one publish period older (the buffer never extrapolates). About half the
+    frames that way at a loaded loop's 0.054 s period give that median. The poses still flow:
+    n2 must pass."""
+    ages = [0.0] * 21 + [0.054] * 21
+    assert_keeps_up([0.1] * 42, [1] * 42, ages, period=0.054)
+
+
+def test_n2e_poses_starved_behind_the_frames_fail_n2s_check():
+    """What n2's pose_age guards against (scensim issue 180's pose_age 0.1 s live): poses that
+    wait behind the slow frames. On a single-threaded executor (test_n2f) the median age came out
+    0.356 s at a 0.05 s period, about 7 periods (243, 2026-12-07); one period late is not that."""
+    ages = list(np.linspace(0.20, 0.49, 42))
+    with pytest.raises(AssertionError, match="pose_age"):
+        assert_keeps_up([0.1] * 42, [1] * 42, ages, period=0.05)
+
+
+def test_n2f_a_single_threaded_node_starves_the_poses_and_fails_n2s_check(tmp_path,
+                                                                          monkeypatch):
+    """The regression itself: the node's executor single-threaded, so each pose waits behind
+    a 70 ms frame. n2's check must fail on its pose ages."""
+    rclpy = pytest.importorskip("rclpy")
+    import rclpy.executors
+    monkeypatch.setattr(L, "executor", lambda: rclpy.executors.SingleThreadedExecutor())
+    with pytest.raises(AssertionError, match="pose_age"):
+        assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
+
+
 def test_n2c_a_backed_up_queue_fails_n2s_check(tmp_path, monkeypatch):
     """The regression n2 guards against: a cloud queue that backs up (depth 10, reliable), so the
     node works through old clouds (measured 8 to 9 frames behind at the median, 0.53 to 0.57 s
