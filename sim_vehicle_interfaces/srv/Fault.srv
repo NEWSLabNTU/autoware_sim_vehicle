@@ -1,13 +1,17 @@
-# A fault on one of the vehicle's sensors, for a duration of sim time (scensim
-# docs/design/sensor-faults.md). Asked for while the latest world frame is at sim time t, it
-# covers the measurements stamped in (t, t + duration]: the answer's onset_sim_ns is t and its
-# end_sim_ns t + duration. The end-of-fault count goes out on /scensim/vehicle/fault_done.
+# A fault on one of the vehicle's sensors or actuators, for a duration of sim time (scensim
+# docs/design/sensor-faults.md, actuator-faults.md). Asked for while the latest world frame is at
+# sim time t, it covers what is stamped (a sensor's measurements) or applied (an actuator's
+# commands) in (t, t + duration]: the answer's onset_sim_ns is t and its end_sim_ns t + duration.
+# The end-of-fault count goes out on /scensim/vehicle/fault_done.
 string id            # the relay's fault id, echoed in the record
-string kind          # sensor_dropout
-string sensor        # a spec sensor id, velocity, steering, ecu.wheel_speed.<w>, ecu.imu
+string kind          # sensor_dropout; drive_loss, drive_stuck, brake_loss, steer_stuck, steer_assist_loss
+string sensor        # a sensor fault's sensor (a spec sensor id, velocity, steering,
+                     # ecu.wheel_speed.<w>, ecu.imu), or an actuator fault's target (drive,
+                     # brake, brake.<front|rear|fl|fr|rl|rr>, steering)
 float64 duration_s   # sim seconds, > 0
+float64 value        # the kind's parameter (remaining, rate); NaN when it takes none
 ---
 bool applied
 string reason        # why not, when not applied
-int64 onset_sim_ns   # the frame it was asked at: measurements stamped after it are covered
+int64 onset_sim_ns   # the frame it was asked at: what is stamped or applied after it is covered
 int64 end_sim_ns     # the last covered stamp
