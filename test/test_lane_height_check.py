@@ -1209,7 +1209,8 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
     `stretch` multiplies both (and the run's length), as a loaded host stretches every timing in
     the process alike. Returns each output's age on the clock (s), each output's frames
     behind (the clouds the test published after that output's cloud and before receiving it),
-    and the status lines' pose ages. `backlog`: the node's cloud subscription is made depth 10,
+    the status lines' pose ages, and the publish loop's period as it ran (median, s).
+    `backlog`: the node's cloud subscription is made depth 10,
     reliable (a queue that backs up), the regression n2 guards against (scensim issue 228);
     `frame`: the node frame's length before the stretch."""
     rclpy = pytest.importorskip("rclpy")
@@ -1275,31 +1276,44 @@ def keepup_run(tmp_path, monkeypatch, stretch=1.0, backlog=False, frame=0.070):
         lag = [(now - st) * 1e-9 for st, now in got]
         behind = [sum(1 for s in sent if st < s <= now) for st, now in got]
         ages = [s["pose_age"] for s in status if s.get("pose")]
-        return lag, behind, ages
+        period_run = float(np.median(np.diff(sent))) * 1e-9
+        return lag, behind, ages, period_run
     finally:
         rclpy.shutdown()
 
 
-def assert_keeps_up(lag, behind, ages):
+POSE_AGE_PERIODS = 2   # n2's median pose_age, in publish periods (scensim issue 237)
+
+
+def assert_keeps_up(lag, behind, ages, period):
     """The node keeps up: counted in frames, not seconds (scensim issue 228). An output's cloud
     waits less than one publish period for the node (it takes the newest cloud, depth 1), and its
     frame takes 70 ms, under 1.4 periods at 20 Hz; so it arrives at most about 2 frames behind
     the newest published cloud, median 2 or fewer, with jitter seen up to 4 (about 400 outputs at
     load 7 to 133). The bounds: median 2 and max 6. A backed-up queue measured 8 to 9 at the
     median and 11 at most. Seconds are not a bound: on a loaded host the whole process slows, and
-    n2's median age reached 0.154 s at load 133 with the outputs still 1 frame behind."""
+    n2's median age reached 0.154 s at load 133 with the outputs still 1 frame behind.
+
+    The poses are not starved: the median pose_age is under POSE_AGE_PERIODS publish periods
+    (`period`, as the loop ran). A cloud and its pose share a stamp but arrive on two
+    subscriptions, so under load a cloud is sometimes mapped by the previous pose, one period
+    older (scensim issue 237: median 0.027 s in the merge queue). Poses starved behind the
+    frames measured about 7 periods at the median (test_n2f)."""
     assert len(lag) >= 10 and len(ages) >= 10, (len(lag), len(ages))
     assert np.median(behind) <= 2 and max(behind) <= 6, (
         f"outputs {np.median(behind):.0f} frames behind at the median, {max(behind)} at most "
         f"({np.median(lag):.3f} s old)")
-    assert np.median(ages) <= 0.0 + 1e-6, f"pose_age {np.median(ages):.3f} s"
+    assert np.median(ages) < POSE_AGE_PERIODS * period, (
+        f"pose_age {np.median(ages):.3f} s at the median, {POSE_AGE_PERIODS} publish periods "
+        f"of {period:.3f} s or more: the poses wait behind the frames")
 
 
 def test_n2_a_slow_frame_neither_backs_up_the_clouds_nor_starves_the_poses(tmp_path,
                                                                             monkeypatch):
     """Clouds and poses at 20 Hz, each frame slowed to 70 ms as live: the node takes the newest
     cloud, so its output is at most about two frames old, and the poses keep flowing, so the
-    pose it maps a cloud by is never older than the cloud (pose_age 0)."""
+    pose it maps a cloud by is at most about one publish period older than the cloud: its own
+    pose, or the previous one when the cloud is taken first (scensim issue 237)."""
     assert_keeps_up(*keepup_run(tmp_path, monkeypatch))
 
 
