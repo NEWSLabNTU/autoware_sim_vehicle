@@ -1404,7 +1404,11 @@ def test_n2x_a_crash_in_a_live_executor_run_fails_its_test_with_the_trace():
 
 def _crash():
     import os
+    import resource
     import signal
+    # No core file: this crash is the test's own. Under `ulimit -c unlimited` every gate left a
+    # 24 MB python3 core that looked like a scensim issue 246 recurrence.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.kill(os.getpid(), signal.SIGSEGV)
 
 
