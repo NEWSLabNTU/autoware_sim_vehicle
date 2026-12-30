@@ -61,6 +61,20 @@ def no_node_left_over():
     assert not names, f"rclpy nodes left undestroyed by this test: {names}"
 
 
+def ros_down(scope):
+    """A test's rclpy objects down before its rclpy.shutdown (scensim issue 246): its executors
+    shut down, then its nodes destroyed, whatever the test got to before it ended."""
+    import rclpy.executors
+    import rclpy.node
+    objs = list(scope.values())
+    for o in objs:
+        if isinstance(o, rclpy.executors.Executor):
+            o.shutdown(timeout_sec=1.0)
+    for o in objs:
+        if isinstance(o, rclpy.node.Node):
+            o.destroy_node()
+
+
 # --- synthetic maps --------------------------------------------------------------------------
 
 def write_osm(path, lanelets):
@@ -618,6 +632,7 @@ def test_the_node_publishes_a_persistent_rock(tmp_path):
         out = L.from_cloud(got[-1])
         assert np.all(np.abs(out[:, 0] - 15.0) < 0.3)
     finally:
+        ros_down(locals())   # before rclpy.shutdown (scensim issue 246)
         rclpy.shutdown()
 
 
@@ -654,6 +669,7 @@ def test_the_node_reports_a_status_for_a_cloud_before_its_first_pose(tmp_path):
         assert got, "no status before the first pose"
         assert all(s["pose"] is False and s["points"] == len(cloud) for s in got), got[:3]
     finally:
+        ros_down(locals())   # before rclpy.shutdown (scensim issue 246)
         rclpy.shutdown()
 
 
@@ -1124,6 +1140,7 @@ def test_the_node_maps_a_cloud_by_the_pose_at_its_stamp(tmp_path):
         ages = [s["pose_age"] for s in status if s.get("pose")]
         assert ages and all(abs(a) < 1e-6 for a in ages), ages[:5]
     finally:
+        ros_down(locals())   # before rclpy.shutdown (scensim issue 246)
         rclpy.shutdown()
 
 
@@ -1235,6 +1252,7 @@ def test_n1_the_node_takes_only_the_newest_cloud_and_reads_poses_in_their_own_gr
         assert traj.callback_group is not cloud.callback_group
         assert isinstance(L.executor(), rclpy.executors.MultiThreadedExecutor)
     finally:
+        ros_down(locals())   # before rclpy.shutdown (scensim issue 246)
         rclpy.shutdown()
 
 
