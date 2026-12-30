@@ -757,6 +757,61 @@ def executor():
     return MultiThreadedExecutor(num_threads=2)
 
 
+# --- closing in order (scensim issues 246 and 401) -------------------------------------------
+# A local copy of scensim_agent.closing (scensim #401), which this package cannot import: the
+# executor, then its spin thread joined, then the node, then the context the node started, within
+# a budget. Destroying the node while the executor still ran (the old main()) is the shutdown
+# order scensim #401's pilot aborted on; a node left to the garbage collector is #246's suspect.
+
+CLOSE_BUDGET = 3.0  # s for the whole close, well under play_launch's 2 s + 5 s to SIGKILL
+JOIN_TIMEOUT = 1.0  # s per thread join: a stuck thread costs this, never a hang
+
+
+def close_steps(executor, spinner, node, shutdown=None, timeout=JOIN_TIMEOUT):
+    """The steps (`(name, fn)`, for `close_in_order`) that close the node's executor: shut it
+    down, join its spin thread, destroy the node, then `shutdown` (the context's), only when
+    given: a context the node did not start is not its to end."""
+    steps = [("executor.shutdown", lambda: executor.shutdown(timeout_sec=timeout)),
+             ("spin thread", lambda: spinner.join(timeout=timeout)),
+             ("destroy_node", node.destroy_node)]
+    if shutdown is not None:
+        steps.append(("rclpy shutdown", shutdown))
+    return steps
+
+
+def close_in_order(steps, budget=CLOSE_BUDGET, log=None) -> bool:
+    """Run ``steps`` (``(name, fn)``) in order on a thread, within ``budget`` seconds in all.
+    False, naming the step it was in, when the budget ran out."""
+    at = {"step": None}
+
+    def run():
+        for name, fn in steps:
+            at["step"] = name
+            try:
+                fn()
+            except Exception as e:  # a step that fails must not stop the ones after it
+                if log is not None:
+                    log.warning(f"close: {name} failed: {e}")
+        at["step"] = None
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout=budget)
+    if t.is_alive():
+        if log is not None:
+            log.error(f"close: still in {at['step']} after {budget:g} s; exiting without it")
+        return False
+    return True
+
+
+def close(executor, spinner, node, owns_context, log=None) -> bool:
+    """The node closed in order; the context ended only when the node started it."""
+    import rclpy
+    return close_in_order(close_steps(executor, spinner, node,
+                                      shutdown=rclpy.try_shutdown if owns_context else None),
+                          log=log)
+
+
 def __getattr__(name):
     if name == "Node":
         return _make_node()
@@ -764,19 +819,30 @@ def __getattr__(name):
 
 
 def main():
+    """Spin until SIGINT or SIGTERM, then close in order. rclpy's own signal handlers are off
+    (scensim issue 156): its SIGTERM handler shuts the context down under the running executor."""
+    import signal
+    import sys
     import rclpy
-    rclpy.init()
+    from rclpy.signals import SignalHandlerOptions
+    owns_context = not rclpy.ok()
+    if owns_context:
+        rclpy.init(args=sys.argv, signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
     node = _make_node()()
     ex = executor()
     ex.add_node(node)
-    try:
-        ex.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    spinner = threading.Thread(target=ex.spin, daemon=True)
+    spinner.start()
+    while not stop.wait(0.5):
+        if not spinner.is_alive():   # the executor ended on its own (its context went)
+            break
+    log = node.get_logger()
+    clean = close(ex, spinner, node, owns_context, log=log)
+    if clean:
+        print("lane_height_check: closed in order", flush=True)
 
 
 if __name__ == "__main__":
