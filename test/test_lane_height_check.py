@@ -27,6 +27,40 @@ def module():
 L = module()
 
 
+# --- no rclpy node outlives its test (scensim issue 246) -------------------------------------
+# A node left undestroyed is cyclic garbage (its subscriptions hold its bound methods), so its
+# rcl entities were finalized by whichever later garbage collection ran, in any thread, mid
+# another test's executor run: the most plausible cause of issue 246's segfault mid-GC.
+
+def nodes_left_over():
+    """The rclpy nodes alive and not destroyed, found without collecting them first."""
+    import gc
+    import sys
+    node_mod = sys.modules.get("rclpy.node")
+    if node_mod is None:
+        return []
+    from rclpy.exceptions import InvalidHandle
+
+    def undestroyed(n):
+        try:
+            with n.handle:
+                return True
+        except InvalidHandle:
+            return False
+    return [o for o in gc.get_objects() if isinstance(o, node_mod.Node) and undestroyed(o)]
+
+
+@pytest.fixture(autouse=True)
+def no_node_left_over():
+    yield
+    left = nodes_left_over()
+    names = sorted(n.get_name() for n in left)
+    for n in left:   # the next test starts clean either way
+        n.destroy_node()
+    del left
+    assert not names, f"rclpy nodes left undestroyed by this test: {names}"
+
+
 # --- synthetic maps --------------------------------------------------------------------------
 
 def write_osm(path, lanelets):
@@ -1506,3 +1540,138 @@ def test_h9_a_held_rock_is_dropped_once_behind_the_front_axle(tmp_path):
     out = drive(c, approach(40.0, gaps), rock)
     assert near(out[-6], 40.0, 1.0)
     assert all(len(o) == 0 for o in out[-4:])
+
+
+# --- scensim issue 246: the guard, and the node closing in order at exit ---------------------
+
+def test_the_guard_finds_a_node_left_undestroyed(tmp_path):
+    rclpy = pytest.importorskip("rclpy")
+    rclpy.init(args=node_params(tmp_path))
+    try:
+        kept = rclpy.create_node("lane_height_check_test_left_over")
+        gone = rclpy.create_node("lane_height_check_test_destroyed")
+        gone.destroy_node()
+        assert [n.get_name() for n in nodes_left_over()] == [kept.get_name()]
+        kept.destroy_node()
+        assert nodes_left_over() == []
+    finally:
+        rclpy.shutdown()
+
+
+class _FakeExecutor:
+    def __init__(self, calls):
+        import threading
+        self.calls, self.stop = calls, threading.Event()
+
+    def spin(self):
+        self.stop.wait(30)
+
+    def shutdown(self, timeout_sec=None):
+        self.calls.append(("executor.shutdown", timeout_sec))
+        self.stop.set()
+        return True
+
+
+class _FakeNode:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def destroy_node(self):
+        self.calls.append(("destroy_node",))
+
+
+def test_the_close_steps_are_scensim_agents_order():
+    import threading
+    calls = []
+    ex, node = _FakeExecutor(calls), _FakeNode(calls)
+    spinner = threading.Thread(target=ex.spin, daemon=True)
+    spinner.start()
+    steps = L.close_steps(ex, spinner, node, shutdown=lambda: calls.append(("rclpy shutdown",)))
+    assert [n for n, _ in steps] == ["executor.shutdown", "spin thread", "destroy_node",
+                                     "rclpy shutdown"]
+    assert L.close_in_order(steps)
+    assert not spinner.is_alive()
+    assert calls == [("executor.shutdown", L.JOIN_TIMEOUT), ("destroy_node",),
+                     ("rclpy shutdown",)]
+    assert [n for n, _ in L.close_steps(ex, spinner, node)] == [
+        "executor.shutdown", "spin thread", "destroy_node"]
+    # scensim_agent.closing's budget: well under play_launch's 2 s + 5 s to SIGKILL
+    assert (L.CLOSE_BUDGET, L.JOIN_TIMEOUT) == (3.0, 1.0)
+
+
+def test_a_stuck_close_step_costs_the_budget_and_no_more():
+    import threading
+    release = threading.Event()
+    done = []
+    t0 = time.monotonic()
+    ok = L.close_in_order([("stuck", lambda: release.wait(30)),
+                           ("next", lambda: done.append(1))], budget=0.2)
+    assert not ok and time.monotonic() - t0 < 10.0
+    release.set()
+
+
+@pytest.mark.parametrize("hold", [0.3, 60.0])
+def test_close_waits_for_the_spin_thread_within_its_join(tmp_path, monkeypatch, hold):
+    """The node's own executor, its spin() lingering after it returns (a woken thread taking
+    the GIL back, the window scensim issue 401's pilot aborted in): close returns once the spin
+    thread is gone, or after its join when it never ends, and ends the context it started."""
+    rclpy = pytest.importorskip("rclpy")
+    import threading
+    from rclpy.executors import Executor
+    release = threading.Event()
+    original = Executor.spin
+
+    def spin(self):
+        original(self)
+        release.wait(hold)
+
+    monkeypatch.setattr(Executor, "spin", spin)
+    rclpy.init(args=node_params(tmp_path))
+    try:
+        node = L.Node()
+        ex = L.executor()
+        ex.add_node(node)
+        spinner = threading.Thread(target=ex.spin, daemon=True)
+        spinner.start()
+        done = threading.Event()
+        threading.Thread(target=lambda: (L.close(ex, spinner, node, owns_context=True),
+                                         done.set()), daemon=True).start()
+        assert done.wait(10 * L.CLOSE_BUDGET), "close hung"
+        assert spinner.is_alive() == (hold > L.JOIN_TIMEOUT)
+        assert not rclpy.ok()
+        assert nodes_left_over() == []
+    finally:
+        release.set()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM"])
+def test_the_node_closes_in_order_on_a_stop_signal(tmp_path, sig):
+    """As play_launch stops it: exit 0, no traceback, no abort, within the close budget; the
+    log says it closed in order."""
+    pytest.importorskip("rclpy")
+    import os
+    import signal
+    import subprocess
+    import sys
+    log = tmp_path / "node.log"
+    with open(log, "w") as out:
+        p = subprocess.Popen([sys.executable, str(PROFILE / "scripts" / "lane_height_check"),
+                              *node_params(tmp_path)], stdout=out, stderr=subprocess.STDOUT,
+                             env=dict(os.environ, PYTHONUNBUFFERED="1"))
+    try:
+        load = max(1.0, os.getloadavg()[0] / (os.cpu_count() or 1))
+        deadline = time.monotonic() + 120.0 * load
+        while "map loaded" not in log.read_text() and time.monotonic() < deadline:
+            assert p.poll() is None, log.read_text()
+            time.sleep(0.2)
+        time.sleep(1.0)
+        p.send_signal(getattr(signal, sig))
+        rc = p.wait(timeout=(L.CLOSE_BUDGET + 10.0) * load)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    text = log.read_text()
+    assert rc == 0, text
+    assert "Traceback" not in text and "terminate called" not in text, text
+    assert "closed in order" in text, text
